@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "state": "identified-not-downloaded",
+  "scope": "Initial non-APT source retrieval for the Berkeley DB-backed CPython _dbm extensions; not complete corresponding-source certification",
+  "upstream": {
+    "repository": "https://github.com/astral-sh/python-build-standalone",
+    "release": "20261026",
+    "commit": "fa506e0858ac9f2cc5b289c137b888a2aa24d1ee",
+    "downloads_manifest": "https://github.com/astral-sh/python-build-standalone/blob/fa506e0858ac9f2cc5b289c137b888a2aa24d1ee/pythonbuild/downloads.json",
+    "build_recipe": "https://github.com/astral-sh/python-build-standalone/blob/fa506e0858ac9f2cc5b289c137b888a2aa24d1ee/cpython-unix/build-bdb.sh"
+  },
+  "consumer": {
+    "repository": "https://github.com/eXPerience83/remote-dev-containers",
+    "source_commit": "a0ed1e545cccd099a24b557a1204ae78923e1d55",
+    "runtime_versions": [
+      "3.14.10",
+      "3.15.2"
+    ],
+    "license": "Sleepycat (bundled Berkeley DB notice, clause 3)",
+    "tracking": "https://github.com/eXPerience83/remote-dev-containers/issues/426"
+  },
+  "files": [
+    {
+      "name": "db-6.0.19.tar.gz",
+      "url": "https://ftp.osuosl.org/pub/blfs/conglomeration/db/db-6.0.19.tar.gz",
+      "size": 36541923,
+      "sha256": "2917c28f60903908c2ca4587ded1363b812c4e830a5326aaa77c9879d13ae18e"
+    },
+    {
+      "name": "Python-3.14.10.tar.xz",
+      "url": "https://www.python.org/ftp/python/3.14.10/Python-3.14.10.tar.xz",
+      "size": 24240392,
+      "sha256": "de414a57119abef52784d8993e341d53aed635fc2b05c2607d9f98a2c5b72032"
+    },
+    {
+      "name": "Python-3.15.2.tar.xz",
+      "url": "https://www.python.org/ftp/python/3.15.2/Python-3.15.2.tar.xz",
+      "size": 27960396,
+      "sha256": "8b5536d280142ecf6cdfe15d12a21ba1c65e300bbf7b28a8d0cdb849575797de"
+    }
+  ],
+  "remaining": [
+    "Verify actual downloads against upstream size and SHA-256; inspect archive license and source/build patch scope.",
+    "Establish version-specific source access directions for the actual distributed Python extensions; include relevant build/patch sources and any other required linked modules.",
+    "Publish reviewed source files if needed, verify anonymous retrieval, and record access. Do not treat this locator manifest as published archive availability."
+  ]
+}
