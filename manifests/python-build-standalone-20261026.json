@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "state": "staged",
+  "state": "published",
   "scope": "Initial non-APT source retrieval for the Berkeley DB-backed CPython _dbm extensions; not complete corresponding-source certification",
   "upstream": {
     "repository": "https://github.com/astral-sh/python-build-standalone",
@@ -40,13 +40,12 @@
     }
   ],
   "remaining": [
-    "Compare key recipe files with pinned upstream commit, confirm original source archive license notices and verify all five remote asset hashes.",
-    "Establish version-specific source access directions for the actual distributed Python extensions; include relevant build/patch sources and any other required linked modules.",
-    "Publish reviewed source files if needed, verify anonymous retrieval, and record access. Do not treat this locator manifest as published archive availability."
+    "Establish version-specific source access directions alongside actual distributed Python extensions.",
+    "Review exact linked-module/build scope, any additional required sources and historical artifacts; this set is not complete corresponding-source certification."
   ],
   "verification": {
     "date": "2026-12-05",
-    "evidence": "Maintainer terminal confirms local SHA256SUMS verification and successful draft upload of five assets. Three original archive remote sizes/digests match upstream manifest; public retrieval not yet verified."
+    "evidence": "Maintainer terminal output confirms remote/local SHA-256 equality for all five assets, presence of the original LICENSE member in each of three source archives, byte equality of Astral LICENSE, pythonbuild/downloads.json and cpython-unix/build-bdb.sh against pinned commit, successful publication and unauthenticated download SHA-256 equality for all five assets. Operator evidence, not independent retrieval by this connector."
   },
   "release_tag": "python-build-standalone-20261026",
   "build_recipe_archive": {
@@ -54,6 +53,8 @@
     "url": "https://github.com/astral-sh/python-build-standalone/archive/fa506e0858ac9f2cc5b289c137b888a2aa24d1ee.tar.gz",
     "size": 465507,
     "sha256": "2d393784593531f14f1aad1e4e60c91fde242cfa87432c35ed31f4c18b3e89ff",
-    "digest_evidence": "GitHub asset digest in maintainer terminal screenshot; local comparison and pinned recipe check pending"
-  }
+    "digest_evidence": "Maintainer terminal confirmed remote/local and public download digest equality; three key files compared byte-for-byte against pinned upstream commit."
+  },
+  "public_download_verified_on": "2026-12-05",
+  "release_url": "https://github.com/eXPerience83/third-party-sources/releases/tag/python-build-standalone-20261026"
 }
