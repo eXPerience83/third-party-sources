@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "state": "identified-not-downloaded",
+  "state": "downloaded-verified-locally",
   "scope": "Initial non-APT source retrieval for the Berkeley DB-backed CPython _dbm extensions; not complete corresponding-source certification",
   "upstream": {
     "repository": "https://github.com/astral-sh/python-build-standalone",
@@ -40,8 +40,12 @@
     }
   ],
   "remaining": [
-    "Verify actual downloads against upstream size and SHA-256; inspect archive license and source/build patch scope.",
+    "Inspect archive licenses and exact build/patch scope; preserve upstream build recipe at pinned commit.",
     "Establish version-specific source access directions for the actual distributed Python extensions; include relevant build/patch sources and any other required linked modules.",
     "Publish reviewed source files if needed, verify anonymous retrieval, and record access. Do not treat this locator manifest as published archive availability."
-  ]
+  ],
+  "verification": {
+    "date": "2026-12-05",
+    "evidence": "Maintainer terminal output: all three original source files downloaded and matched upstream sizes and SHA-256 values; not yet published or independently retrieved."
+  }
 }
