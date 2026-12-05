@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "sets": [
+    {
+      "distribution": "ubuntu",
+      "scope": "installed-source-pairs",
+      "manifest": "manifests/ubuntu-2406eb4b31c6.tsv",
+      "manifest_sha256": "2406eb4b31c6b94f06c55309cebf7b1f68126dab106eaef53d3eb541b819646e",
+      "release_tag": "ubuntu-2406eb4b31c6",
+      "archive": "ubuntu-sources-2406eb4b31c6.tar",
+      "state": "staged"
+    }
+  ]
+}
