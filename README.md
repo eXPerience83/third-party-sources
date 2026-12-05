@@ -6,7 +6,11 @@ Shared archive for corresponding source files required by distributed eXPerience
 
 The initial [Ubuntu source set `ubuntu-2406eb4b31c6`](https://github.com/eXPerience83/third-party-sources/releases/tag/ubuntu-2406eb4b31c6) is published for Remote Dev Containers. All four assets were downloaded without GitHub authentication and matched the local SHA-256 checksums (maintainer terminal verification, 2026-12-05). It contains 208 exact installed Ubuntu source package/version pairs. See [the source-access tracking issue](https://github.com/eXPerience83/remote-dev-containers/issues/426) for the scope, evidence and remaining work. A draft is not public source delivery.
 
-Each published set should include a source-pair manifest, original upstream source files, a per-file SHA-256 manifest and an archive checksum. Verify a downloaded archive with `sha256sum -c SHA256SUMS`, then extract into a dedicated directory and verify `sha256sum -c SOURCE-SHA256SUMS` from that directory.
+For the Ubuntu set, verify the downloaded archive with `sha256sum -c SHA256SUMS`, then extract into a dedicated directory and verify `sha256sum -c SOURCE-SHA256SUMS` from that directory.
+
+## Python and Berkeley DB
+
+The [Python and Berkeley DB source set `python-build-standalone-20261026`](https://github.com/eXPerience83/third-party-sources/releases/tag/python-build-standalone-20261026) is published. It contains original CPython 3.14.10 and 3.15.2 and Berkeley DB 6.0.19 source archives, plus the pinned Astral build recipe and patch tree. The maintainer verified all five public download hashes on 2026-12-05, including the checksum manifest. See the [version-specific manifest](manifests/python-build-standalone-20261026.json) for provenance and scope. Download all five assets into a directory and run `sha256sum -c SHA256SUMS`. The Ubuntu catalog remains specific to installed Ubuntu package identities; this non-APT set has its own manifest. Additional linked-module and corresponding-source obligations remain subject to review.
 
 ## Scope and retention
 
