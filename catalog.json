@@ -11,6 +11,17 @@
       "state": "published",
       "public_download_verified_on": "2026-12-05",
       "verification_scope": "operator anonymous download SHA-256 match for all four release assets; installed Ubuntu sources only"
+    },
+    {
+      "distribution": "ubuntu",
+      "scope": "installed-source-pairs",
+      "manifest": "manifests/ubuntu-7fe494b8b3cf.tsv",
+      "manifest_sha256": "7fe494b8b3cf0c40a081cd132aa2950b9c1301200c5d1714acc5756241e2bbe5",
+      "release_tag": "ubuntu-7fe494b8b3cf",
+      "archive": "ubuntu-sources-7fe494b8b3cf.tar",
+      "state": "published",
+      "public_download_verified_on": "2026-12-06",
+      "verification_scope": "anonymous download SHA-256 match for all four release assets and eight source files; Ubuntu 26.04 resolute-updates snapshot 20261127T120000Z, verified InRelease, Sources index and .dsc checksums"
     }
   ]
 }
