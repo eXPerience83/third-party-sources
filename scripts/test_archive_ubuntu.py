@@ -1,4 +1,6 @@
 import hashlib
+import json
+import os
 import lzma
 from urllib.request import Request
 from pathlib import Path
@@ -77,6 +79,45 @@ class ArchiveTests(unittest.TestCase):
         req = Request("https://api.github.com/test", headers={"Authorization": "Bearer synthetic"})
         redirect = a.StripAuthorization().redirect_request(req, None, 302, "Found", {}, "https://blob.example/test")
         self.assertIsNone(redirect.get_header("Authorization"))
+
+    def test_release_creation_uses_returned_id_without_relisting(self):
+        tag = "ubuntu-test"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            local = out / "source-pairs.tsv"
+            local.write_bytes(b"linux\t1\n")
+            draft = {"id": 123, "tag_name": tag, "draft": True, "assets": []}
+            asset = {"name": local.name, "state": "uploaded", "size": local.stat().st_size,
+                     "digest": "sha256:" + a.sha(local)}
+            published = {**draft, "draft": False}
+            with patch.object(a, "releases", return_value=None) as lookup, \
+                 patch.object(a, "command", side_effect=[json.dumps(draft), json.dumps(asset),
+                                                        json.dumps(published)]) as call, \
+                 patch.dict(os.environ, {"GITHUB_SHA": "a" * 40}):
+                a.release_assets(tag, out, (local.name,), [])
+                lookup.assert_called_once_with(tag)
+                self.assertIn("/releases/123/assets?name=source-pairs.tsv", call.call_args_list[1].args[4])
+                self.assertIn(f"repos/{a.REPO}/releases/123", call.call_args_list[2].args)
+
+    def test_resume_existing_draft_and_reject_mismatch(self):
+        tag = "ubuntu-test"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            local = out / "source-pairs.tsv"
+            local.write_bytes(b"linux\t1\n")
+            asset = {"name": local.name, "state": "uploaded", "size": local.stat().st_size,
+                     "digest": "sha256:" + a.sha(local)}
+            draft = {"id": 123, "tag_name": tag, "draft": True, "assets": [asset]}
+            with patch.object(a, "releases", return_value=draft), \
+                 patch.object(a, "command", return_value=json.dumps({**draft, "draft": False})) as call:
+                a.release_assets(tag, out, (local.name,), [])
+                call.assert_called_once()
+                self.assertIn("PATCH", call.call_args.args)
+            asset["digest"] = "sha256:" + "0" * 64
+            with patch.object(a, "releases", return_value=draft), patch.object(a, "command") as call:
+                with self.assertRaises(ValueError):
+                    a.release_assets(tag, out, (local.name,), [])
+                call.assert_not_called()
 
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
