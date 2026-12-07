@@ -22,6 +22,17 @@
       "state": "published",
       "public_download_verified_on": "2026-12-06",
       "verification_scope": "anonymous download SHA-256 match for all four release assets and eight source files; Ubuntu 26.04 resolute-updates snapshot 20261127T120000Z, verified InRelease, Sources index and .dsc checksums"
+    },
+    {
+      "distribution": "ubuntu",
+      "scope": "installed-source-pairs",
+      "manifest": "manifests/ubuntu-eb3d7eead939.tsv",
+      "manifest_sha256": "eb3d7eead93944d2d343c3ffae79ccd29eb0dff31cdebe2c33462fc88961b169",
+      "release_tag": "ubuntu-eb3d7eead939",
+      "archive": "ubuntu-sources-eb3d7eead939.tar",
+      "state": "published",
+      "public_download_verified_on": "2026-12-07",
+      "verification_scope": "GitHub Actions anonymous SHA-256 verification of four release assets; signed Ubuntu InRelease, Sources index and .dsc component hashes"
     }
   ]
 }
