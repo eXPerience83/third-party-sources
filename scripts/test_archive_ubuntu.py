@@ -1,4 +1,6 @@
 import hashlib
+import lzma
+from urllib.request import Request
 from pathlib import Path
 import tempfile
 import unittest
@@ -40,6 +42,34 @@ class ArchiveTests(unittest.TestCase):
                 a.verify_dsc(("linux", "7.0.0-44.44"), files, dsc)
             with self.assertRaises(ValueError):
                 a.verify_dsc(("linux", "7.0.0-48.48"), {**files, "linux.tar.xz": (5, digest)}, dsc)
+
+    def test_index_record(self):
+        digest = hashlib.sha256(b"source").hexdigest()
+        payload = lzma.compress(
+            f"Package: linux\nVersion: 7.0.0-48.48\nDirectory: pool/main/l/linux\nChecksums-Sha256:\n {digest} 6 linux.dsc\n\n"
+            .encode()
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = ("Suite: resolute-updates\nCodename: resolute\nSHA256:\n "
+                       f"{hashlib.sha256(payload).hexdigest()} {len(payload)} main/source/Sources.xz\n")
+            def gpg(*args, **kwargs):
+                (root / "Release").write_text(release)
+            def download(url, dest, size, expected):
+                self.assertEqual((size, expected), (len(payload), hashlib.sha256(payload).hexdigest()))
+                dest.write_bytes(payload)
+            with patch.object(a, "read", return_value=b"signed"), patch.object(a.subprocess, "run", side_effect=gpg), \
+                 patch.object(a, "download", side_effect=download):
+                record = a.index_record(("linux", "7.0.0-48.48"), "https://archive.ubuntu.com/ubuntu",
+                                        "resolute-updates", "main", root)
+                self.assertEqual(record["Version"], "7.0.0-48.48")
+                self.assertIsNone(a.index_record(("linux", "7.0.0-44.44"), "https://archive.ubuntu.com/ubuntu",
+                                                  "resolute-updates", "main", root))
+
+    def test_redirect_strips_auth(self):
+        req = Request("https://api.github.com/test", headers={"Authorization": "Bearer synthetic"})
+        redirect = a.StripAuthorization().redirect_request(req, None, 302, "Found", {}, "https://blob.example/test")
+        self.assertIsNone(redirect.get_header("Authorization"))
 
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="",

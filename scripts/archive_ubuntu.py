@@ -4,7 +4,6 @@ import argparse
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
-import io
 import json
 import lzma
 import os
@@ -13,7 +12,8 @@ import re
 import subprocess
 import tarfile
 import tempfile
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
+from urllib.error import HTTPError
 
 REPO = "eXPerience83/third-party-sources"
 CONSUMER = "eXPerience83/remote-dev-containers"
@@ -77,6 +77,38 @@ def download(url, dest, size, digest):
                 h.update(chunk)
                 out.write(chunk)
     require(remaining == 0 and h.hexdigest() == digest, f"Download mismatch: {dest.name}")
+
+
+class StripAuthorization(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if request is not None:
+            request.remove_header("Authorization")
+        return request
+
+
+def job_log(job_id, step_number, token=""):
+    require(type(job_id) is int and type(step_number) is int, "Invalid job/step identity")
+    url = f"{API}/actions/jobs/{job_id}/steps/{step_number}/logs"
+    headers = {"User-Agent": "third-party-source-archive", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    opener = build_opener(StripAuthorization())
+    # Some GitHub installations do not expose the individual-step endpoint.
+    # Fall back to the bounded whole-job log only for the already validated build job.
+    for endpoint in (url, f"{API}/actions/jobs/{job_id}/logs"):
+        try:
+            with opener.open(Request(endpoint, headers=headers), timeout=60) as res:
+                require(res.geturl().startswith("https://"), "Insecure log redirect")
+                data = res.read(MAX_LOG + 1)
+            require(len(data) <= MAX_LOG, "Job log exceeds size limit")
+            return data.decode()
+        except HTTPError as exc:
+            if endpoint == url and exc.code in (403, 404):
+                continue
+            raise
+    raise ValueError("No accessible publication log")
 
 
 def api(path):
@@ -155,7 +187,7 @@ def log_pairs(log):
     return result
 
 
-def discover():
+def discover(token=""):
     current = api("branches/main")["commit"]["sha"]
     result = set()
     for workflow, (job_name, *steps) in WORKFLOWS.items():
@@ -177,10 +209,10 @@ def discover():
         if len(matches) != 1:
             continue
         job = matches[0]
-        if not any(s["name"] in steps and s["conclusion"] == "failure" for s in job["steps"]):
+        failed = [s for s in job["steps"] if s["name"] in steps and s["conclusion"] == "failure"]
+        if len(failed) != 1:
             continue
-        # The exact failed build step is required; job logs are public and bounded.
-        log = read(f"{API}/actions/jobs/{job['id']}/logs", MAX_LOG).decode()
+        log = job_log(job["id"], failed[0]["number"], token)
         result.update(log_pairs(log))
         print(f"Inspected trusted publication run {run['id']}")
     require(len(result) <= MAX_PAIRS, "Too many missing identities")
@@ -273,7 +305,7 @@ def prepare(args):
     require(bool(args.package) == bool(args.version), "Supply both package and version or neither")
     require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")
     require(not args.snapshot or args.package, "Snapshots require an explicit source identity")
-    requested = {pair(args.package, args.version)} if args.package else discover()
+    requested = {pair(args.package, args.version)} if args.package else discover(os.environ.get("DISCOVERY_TOKEN", ""))
     if not requested:
         print("No missing identities detected")
         return
@@ -301,7 +333,7 @@ def prepare(args):
         total = 0
         origins = []
         for n, v in sorted(missing):
-            size, origin = get_source((n, v), payload / n, scratch, args.snapshot,
+            size, origin = get_source((n, v), payload / f"{n}_{v.replace(':', '_')}", scratch, args.snapshot,
                                       args.pocket, args.component, MAX_ARCHIVE - total)
             total += size
             origins.append(f"{n} {v}: {origin}")
@@ -397,7 +429,7 @@ def publish(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "publish", "probe"))
+    parser.add_argument("mode", choices=("prepare", "publish", "probe", "probe-source"))
     parser.add_argument("--package", default="")
     parser.add_argument("--version", default="")
     parser.add_argument("--snapshot", default="")
@@ -407,7 +439,16 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.mode == "probe":
-        print("Public discovery:", sorted(discover()))
+        print("Public discovery:", sorted(discover(os.environ.get("DISCOVERY_TOKEN", ""))))
+    elif args.mode == "probe-source":
+        wanted = pair(args.package, args.version)
+        with tempfile.TemporaryDirectory() as tmp:
+            record = index_record(wanted, "https://archive.ubuntu.com/ubuntu",
+                                  args.pocket or "resolute-updates",
+                                  args.component or "main", Path(tmp))
+            require(record is not None, "Exact source absent from signed index")
+            files = checksums(record["Checksums-Sha256"])
+            print("Authenticated source record:", wanted, sorted(files), sum(s for s, _ in files.values()))
     elif args.mode == "prepare":
         require(args.output is not None, "Missing output")
         prepare(args)
