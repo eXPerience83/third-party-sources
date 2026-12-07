@@ -66,13 +66,20 @@ class ArchiveTests(unittest.TestCase):
                 self.assertIsNone(a.index_record(("linux", "7.0.0-44.44"), "https://archive.ubuntu.com/ubuntu",
                                                   "resolute-updates", "main", root))
 
+    def test_discovered_input(self):
+        self.assertEqual(a.parse_discovered('[["linux","7.0.0-48.48"]]'), {("linux", "7.0.0-48.48")})
+        self.assertEqual(a.parse_discovered("[]"), set())
+        for raw in ('[["../linux","1"]]', '[["linux",4]]', '{"linux":"1"}'):
+            with self.assertRaises(ValueError):
+                a.parse_discovered(raw)
+
     def test_redirect_strips_auth(self):
         req = Request("https://api.github.com/test", headers={"Authorization": "Bearer synthetic"})
         redirect = a.StripAuthorization().redirect_request(req, None, 302, "Found", {}, "https://blob.example/test")
         self.assertIsNone(redirect.get_header("Authorization"))
 
     def test_noop_does_not_download(self):
-        args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="",
+        args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
                                     dry_run=False, output=Path("/not-created"))
         with patch.object(a, "catalog_pairs", return_value={("linux", "7.0.0-48.48")}), \
              patch.object(a, "get_source") as get:
@@ -80,7 +87,7 @@ class ArchiveTests(unittest.TestCase):
             get.assert_not_called()
 
     def test_dry_run_does_not_download(self):
-        args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="",
+        args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
                                     dry_run=True, output=Path("/not-created"))
         with patch.object(a, "catalog_pairs", return_value=set()), patch.object(a, "get_source") as get:
             a.prepare(args)

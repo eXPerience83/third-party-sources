@@ -301,11 +301,24 @@ def get_source(wanted, output, scratch, snapshot, pocket, component, remaining):
     raise ValueError(f"Exact source not found: {wanted[0]} {wanted[1]}; specify an official snapshot")
 
 
+def parse_discovered(raw):
+    rows = json.loads(raw)
+    require(isinstance(rows, list) and len(rows) <= MAX_PAIRS, "Invalid discovered identities")
+    require(all(isinstance(row, list) and len(row) == 2
+                and all(isinstance(value, str) for value in row) for row in rows),
+            "Invalid discovered identity record")
+    return {pair(*row) for row in rows}
+
+
 def prepare(args):
     require(bool(args.package) == bool(args.version), "Supply both package and version or neither")
     require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")
     require(not args.snapshot or args.package, "Snapshots require an explicit source identity")
-    requested = {pair(args.package, args.version)} if args.package else discover(os.environ.get("DISCOVERY_TOKEN", ""))
+    if args.package:
+        require(not args.pairs_json, "Manual identity cannot be combined with discovered identities")
+        requested = {pair(args.package, args.version)}
+    else:
+        requested = parse_discovered(args.pairs_json)
     if not requested:
         print("No missing identities detected")
         return
@@ -432,6 +445,7 @@ def main():
     parser.add_argument("mode", choices=("prepare", "publish", "probe", "probe-source"))
     parser.add_argument("--package", default="")
     parser.add_argument("--version", default="")
+    parser.add_argument("--pairs-json", default="")
     parser.add_argument("--snapshot", default="")
     parser.add_argument("--pocket", choices=("", *POCKETS), default="")
     parser.add_argument("--component", choices=("", *COMPONENTS), default="")
@@ -439,7 +453,11 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.mode == "probe":
-        print("Public discovery:", sorted(discover(os.environ.get("DISCOVERY_TOKEN", ""))))
+        found = sorted(discover(os.environ.get("DISCOVERY_TOKEN", "")))
+        print("Public discovery:", found)
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+                stream.write("pairs=" + json.dumps(found, separators=(",", ":")) + "\n")
     elif args.mode == "probe-source":
         wanted = pair(args.package, args.version)
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,6 +5,11 @@ on:
     paths:
       - "scripts/**"
       - ".github/workflows/archive-ubuntu.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/archive_ubuntu.py"
+      - ".github/workflows/archive-ubuntu.yml"
   workflow_dispatch:
     inputs:
       package:
@@ -40,24 +45,23 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      pairs: ${{ steps.discovery.outputs.pairs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Probe signed index for current incident (read only)
-        if: github.event_name == 'pull_request'
-        run: python3 scripts/archive_ubuntu.py probe-source --package linux --version 7.0.0-48.48
-      - name: Probe authenticated discovery (read only)
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
+      - name: Discover missing identities (read-only token)
+        id: discovery
+        if: github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package == '' && inputs.version == '')
         env:
           DISCOVERY_TOKEN: ${{ github.token }}
         run: python3 scripts/archive_ubuntu.py probe
 
   archive:
     needs: test
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && vars.UBUNTU_AUTO_ARCHIVE == '1') || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400'))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400'))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
@@ -81,17 +85,13 @@ jobs:
           COMPONENT: ${{ inputs.component }}
           SNAPSHOT: ${{ inputs.snapshot }}
           DRY_RUN: ${{ inputs.dry_run }}
-          DISCOVERY_TOKEN: ${{ secrets.UBUNTU_DISCOVERY_TOKEN }}
+          DISCOVERED: ${{ needs.test.outputs.pairs }}
         run: |
           set -euo pipefail
           args=()
-          if [[ -z "$PACKAGE" && -z "$VERSION" && -z "$DISCOVERY_TOKEN" ]]; then
-            echo "Automatic discovery requires an authorized read-only Actions token; use explicit package/version instead."
-            exit 1
-          fi
           if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
           python3 scripts/archive_ubuntu.py prepare \
-            --package "$PACKAGE" --version "$VERSION" --pocket "$POCKET" \
+            --package "$PACKAGE" --version "$VERSION" --pocket "$POCKET" --pairs-json "$DISCOVERED" \
             --component "$COMPONENT" --snapshot "$SNAPSHOT" \
             --output "$RUNNER_TEMP/ubuntu-source-set" "${args[@]}"
       - name: Publish verified sources and append catalog
