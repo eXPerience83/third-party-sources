@@ -385,6 +385,48 @@ def releases(tag):
     return matches[0] if matches else None
 
 
+def release_assets(tag, out, names, origins):
+    """Use the returned release ID, including for drafts without a Git tag."""
+    existing = releases(tag)
+    if existing is None:
+        existing = json.loads(command(
+            "gh", "api", "--method", "POST", f"repos/{REPO}/releases",
+            "-f", f"tag_name={tag}", "-f", f"target_commitish={os.environ['GITHUB_SHA']}",
+            "-f", f"name=Ubuntu source set {tag.removeprefix('ubuntu-')}",
+            "-F", "draft=true", "-f", "make_latest=false",
+            "-f", "body=Exact source files authenticated against signed Ubuntu indexes and .dsc hashes.\n"
+            + "\n".join(origins) + "\nThird-party licenses remain applicable."))
+        require(existing["draft"] is True, "Expected a new draft")
+    release_id = existing["id"]
+    require(type(release_id) is int and release_id > 0
+            and existing["tag_name"] == tag, "Unexpected release identity")
+    print(f"Using release ID {release_id} for {tag}", flush=True)
+    assets = {asset["name"]: asset for asset in existing["assets"]}
+    require(len(assets) == len(existing["assets"]) and set(assets).issubset(names),
+            "Unexpected or duplicate existing release assets")
+    for name in names:
+        local = out / name
+        require(SAFE_FILE.fullmatch(name), "Unsafe asset name")
+        expected = "sha256:" + sha(local)
+        size = local.stat().st_size
+        if name not in assets:
+            require(existing["draft"], "Public release incomplete; manual review required")
+            assets[name] = json.loads(command(
+                "gh", "api", "--method", "POST",
+                f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?name={name}",
+                "-H", "Content-Type: application/octet-stream", "--input", str(local)))
+        asset = assets[name]
+        require(asset["name"] == name and asset["state"] == "uploaded"
+                and asset["digest"] == expected and asset["size"] == size,
+                "Release asset differs; never overwrite")
+    if existing["draft"]:
+        actual = json.loads(command(
+            "gh", "api", "--method", "PATCH", f"repos/{REPO}/releases/{release_id}",
+            "-F", "draft=false", "-f", "make_latest=false"))
+        require(actual["id"] == release_id and actual["tag_name"] == tag
+                and actual["draft"] is False, "Release publication not confirmed")
+
+
 def publish(out):
     require(os.environ.get("GITHUB_REPOSITORY", "").lower() == REPO.lower()
             and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong publication repository/ref")
@@ -399,26 +441,7 @@ def publish(out):
     catalog = json.loads(Path("catalog.json").read_text())
     if any(entry["release_tag"] == tag for entry in catalog["sets"]):
         raise ValueError("Catalog changed since prepare; run again")
-    existing = releases(tag)
-    if existing is None:
-        command("gh", "release", "create", tag, "--repo", REPO, "--draft", "--target",
-                os.environ["GITHUB_SHA"], "--title", f"Ubuntu source set {tag.removeprefix('ubuntu-')}",
-                "--notes", "Exact source files authenticated against signed Ubuntu indexes and .dsc hashes.\n"
-                + "\n".join(plan["origins"]) + "\nThird-party licenses remain applicable.")
-        existing = releases(tag)
-    require(existing is not None, "Release creation not confirmed")
-    assets = {a["name"]: a for a in existing["assets"]}
-    require(set(assets).issubset(names), "Unexpected existing release assets")
-    for name in names:
-        local = out / name
-        if name in assets:
-            require(assets[name]["digest"] == "sha256:" + sha(local)
-                    and assets[name]["size"] == local.stat().st_size, "Existing asset differs; never overwrite")
-        else:
-            require(existing["draft"], "Public release incomplete; manual review required")
-            command("gh", "release", "upload", tag, str(local), "--repo", REPO)
-    if existing["draft"]:
-        command("gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
+    release_assets(tag, out, names, plan["origins"])
     # Re-download only this new set without authentication. Catalog admission is last.
     with tempfile.TemporaryDirectory() as tmp:
         for name in names:
