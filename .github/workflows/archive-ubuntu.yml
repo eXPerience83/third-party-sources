@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "scripts/**"
+      - ".github/actions/recover-edge/**"
       - ".github/workflows/archive-ubuntu.yml"
   push:
     branches: [main]
@@ -34,7 +35,7 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: "23 */2 * * *"
+    - cron: "13,43 * * * *"
 
 permissions: {}
 
@@ -61,7 +62,7 @@ jobs:
 
   archive:
     needs: test
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400'))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400')) && needs.test.outputs.pairs != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:

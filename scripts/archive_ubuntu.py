@@ -150,8 +150,9 @@ def parse_pairs(raw):
     return result
 
 
-def catalog_pairs():
-    catalog = json.loads(Path("catalog.json").read_text())
+def catalog_pairs(catalog=None):
+    if catalog is None:
+        catalog = json.loads(Path("catalog.json").read_text())
     require(catalog["schema_version"] == 1, "Unsupported catalog")
     result = set()
     for entry in catalog["sets"]:
@@ -187,6 +188,22 @@ def log_pairs(log):
     return result
 
 
+def publication_missing(run, job_name, steps, token=""):
+    """Read only the exact failed source-gate build job/attempt."""
+    require(type(run["id"]) is int and run["id"] > 0
+            and type(run["run_attempt"]) is int and run["run_attempt"] > 0,
+            "Invalid publication identity")
+    jobs = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")["jobs"]
+    matches = [j for j in jobs if j["name"] == job_name and j["conclusion"] == "failure"]
+    if len(matches) != 1:
+        return set()
+    job = matches[0]
+    failed = [s for s in job["steps"] if s["name"] in steps and s["conclusion"] == "failure"]
+    if len(failed) != 1:
+        return set()
+    return log_pairs(job_log(job["id"], failed[0]["number"], token))
+
+
 def discover(token=""):
     current = api("branches/main")["commit"]["sha"]
     result = set()
@@ -204,16 +221,7 @@ def discover(token=""):
         if job_name == "publish":
             require(run["event"] == "workflow_dispatch" and run["actor"]["id"] == 16572400
                     and run["run_attempt"] == 1, "Unexpected Stable publisher identity")
-        jobs = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")["jobs"]
-        matches = [j for j in jobs if j["name"] == job_name and j["conclusion"] == "failure"]
-        if len(matches) != 1:
-            continue
-        job = matches[0]
-        failed = [s for s in job["steps"] if s["name"] in steps and s["conclusion"] == "failure"]
-        if len(failed) != 1:
-            continue
-        log = job_log(job["id"], failed[0]["number"], token)
-        result.update(log_pairs(log))
+        result.update(publication_missing(run, job_name, steps, token))
         print(f"Inspected trusted publication run {run['id']}")
     require(len(result) <= MAX_PAIRS, "Too many missing identities")
     return result
@@ -476,7 +484,8 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.mode == "probe":
-        found = sorted(discover(os.environ.get("DISCOVERY_TOKEN", "")))
+        found = discover(os.environ.get("DISCOVERY_TOKEN", ""))
+        found = sorted(found - catalog_pairs()) if found else []
         print("Public discovery:", found)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
