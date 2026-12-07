@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""Archive exact Ubuntu source identities; never execute downloaded source code."""
+import argparse
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
+import io
+import json
+import lzma
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+from urllib.request import Request, urlopen
+
+REPO = "eXPerience83/third-party-sources"
+CONSUMER = "eXPerience83/remote-dev-containers"
+RELEASES = f"https://github.com/{REPO}/releases/download"
+API = f"https://api.github.com/repos/{CONSUMER}"
+KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+MAX_ARCHIVE = 1800 * 1024 * 1024
+MAX_INDEX = 64 * 1024 * 1024
+MAX_UNPACKED_INDEX = 256 * 1024 * 1024
+MAX_METADATA = 1024 * 1024
+MAX_LOG = 32 * 1024 * 1024
+MAX_PAIRS = 5
+NAME = re.compile(r"[a-z0-9][a-z0-9+.-]*")
+VERSION = re.compile(r"[0-9][A-Za-z0-9.+:~\-]*")
+SAFE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~\-]*")
+HASH = re.compile(r"[0-9a-f]{64}")
+SNAPSHOT = re.compile(r"[0-9]{8}T[0-9]{6}Z")
+POCKETS = ("resolute-updates", "resolute-security", "resolute")
+COMPONENTS = ("main", "universe")
+WORKFLOWS = {
+    "publish-edge-amd64.yml": ("publish-edge", "Build untagged edge base candidate",
+                               "Build untagged edge Remote Dev candidate"),
+    "release-stable-amd64.yml": ("publish", "Build untagged stable base candidate",
+                                "Build untagged stable Remote Dev candidate"),
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def pair(name, version):
+    require(NAME.fullmatch(name) and VERSION.fullmatch(version), "Invalid source identity")
+    return name, version
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read(url, limit=MAX_METADATA):
+    with urlopen(Request(url, headers={"User-Agent": "third-party-source-archive"}), timeout=60) as res:
+        require(res.geturl().startswith("https://"), "Insecure redirect")
+        data = res.read(limit + 1)
+    require(len(data) <= limit, "Metadata exceeds size limit")
+    return data
+
+
+def download(url, dest, size, digest):
+    require(0 < size <= MAX_ARCHIVE and HASH.fullmatch(digest), "Invalid file size/hash")
+    h = hashlib.sha256()
+    remaining = size
+    with urlopen(Request(url, headers={"User-Agent": "third-party-source-archive"}), timeout=90) as res:
+        require(res.geturl().startswith("https://"), "Insecure redirect")
+        with dest.open("xb") as out:
+            while chunk := res.read(min(1024 * 1024, remaining + 1)):
+                remaining -= len(chunk)
+                require(remaining >= 0, "Download exceeds expected size")
+                h.update(chunk)
+                out.write(chunk)
+    require(remaining == 0 and h.hexdigest() == digest, f"Download mismatch: {dest.name}")
+
+
+def api(path):
+    return json.loads(read(f"{API}/{path}", 4 * MAX_METADATA))
+
+
+def control(text):
+    """Parse one deb822 stanza, including continued checksum fields."""
+    result = {}
+    key = None
+    for line in text.splitlines():
+        if line.startswith((" ", "\t")):
+            require(key is not None, "Unexpected continuation")
+            result[key] += "\n" + line.strip()
+        elif line:
+            key, sep, value = line.partition(":")
+            require(sep and key not in result, "Invalid or duplicate control field")
+            result[key] = value.strip()
+    return result
+
+
+def checksums(field):
+    result = {}
+    for line in field.splitlines():
+        if not line.strip():
+            continue
+        digest, size, name = line.split()
+        require(HASH.fullmatch(digest) and size.isascii() and size.isdecimal()
+                and name not in result, "Invalid SHA256 record")
+        result[name] = (int(size), digest)
+    require(result, "Missing SHA256 records")
+    return result
+
+
+def parse_pairs(raw):
+    lines = raw.decode().splitlines()
+    result = {pair(*line.split("\t")) for line in lines}
+    require(result and len(result) == len(lines), "Invalid or duplicate manifest")
+    return result
+
+
+def catalog_pairs():
+    catalog = json.loads(Path("catalog.json").read_text())
+    require(catalog["schema_version"] == 1, "Unsupported catalog")
+    result = set()
+    for entry in catalog["sets"]:
+        if entry["distribution"] != "ubuntu" or entry["scope"] != "installed-source-pairs":
+            continue
+        if entry["state"] != "published" or not entry.get("public_download_verified_on"):
+            continue
+        tag, archive = entry["release_tag"], entry["archive"]
+        require(SAFE_FILE.fullmatch(tag) and SAFE_FILE.fullmatch(archive), "Invalid archive identity")
+        raw = read(f"{RELEASES}/{tag}/source-pairs.tsv")
+        require(hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"], "Catalog manifest mismatch")
+        with urlopen(Request(f"{RELEASES}/{tag}/{archive}", method="HEAD"), timeout=60) as res:
+            require(res.geturl().startswith("https://"), "Insecure archive redirect")
+        result.update(parse_pairs(raw))
+    return result
+
+
+def log_pairs(log):
+    """Only parse the native gate's explicit unmatched diagnostic; never execute log text."""
+    result = set()
+    active = False
+    for line in log.splitlines():
+        # BuildKit's live progress and its repeated final error rendering.
+        m = re.search(r"(?:#\d+ )?\d+\.\d+ (.*)$", line)
+        msg = m.group(1) if m else ""
+        if re.fullmatch(r"ERROR: Ubuntu archive identity comparison: unmatched \(\d+/\d+ matched\); public image export blocked", msg):
+            active = True
+        elif active and msg.startswith("Unmatched source: "):
+            result.add(pair(*msg.removeprefix("Unmatched source: ").split("\t")))
+        else:
+            active = False
+    require(len(result) <= MAX_PAIRS, "Too many missing identities; use manual review")
+    return result
+
+
+def discover():
+    current = api("branches/main")["commit"]["sha"]
+    result = set()
+    for workflow, (job_name, *steps) in WORKFLOWS.items():
+        path = f".github/workflows/{workflow}"
+        runs = api(f"actions/workflows/{workflow}/runs?branch=main&status=completed&per_page=5")["workflow_runs"]
+        eligible = [r for r in runs if r["head_sha"] == current and r["head_branch"] == "main"
+                    and r["path"].split("@")[0] == path and r["head_repository"]["full_name"].lower() == CONSUMER.lower()
+                    and r["event"] in ("push", "schedule", "workflow_dispatch")]
+        if not eligible:
+            continue
+        run = max(eligible, key=lambda x: x["id"])
+        if run["conclusion"] != "failure":
+            continue
+        if job_name == "publish":
+            require(run["event"] == "workflow_dispatch" and run["actor"]["id"] == 16572400
+                    and run["run_attempt"] == 1, "Unexpected Stable publisher identity")
+        jobs = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")["jobs"]
+        matches = [j for j in jobs if j["name"] == job_name and j["conclusion"] == "failure"]
+        if len(matches) != 1:
+            continue
+        job = matches[0]
+        if not any(s["name"] in steps and s["conclusion"] == "failure" for s in job["steps"]):
+            continue
+        # The exact failed build step is required; job logs are public and bounded.
+        log = read(f"{API}/actions/jobs/{job['id']}/logs", MAX_LOG).decode()
+        result.update(log_pairs(log))
+        print(f"Inspected trusted publication run {run['id']}")
+    require(len(result) <= MAX_PAIRS, "Too many missing identities")
+    return result
+
+
+def index_record(wanted, base, pocket, component, scratch):
+    """Authenticate InRelease, then exact Sources.xz bytes before reading stanzas."""
+    url = f"{base}/dists/{pocket}"
+    signed = scratch / "InRelease"
+    release = scratch / "Release"
+    signed.write_bytes(read(f"{url}/InRelease", MAX_METADATA))
+    release.unlink(missing_ok=True)
+    subprocess.run(["gpgv", "--keyring", KEYRING, "--output", str(release), str(signed)],
+                   check=True, timeout=60)
+    fields = control(release.read_text())
+    require(fields["Suite"] == pocket and fields["Codename"] == "resolute", "Unexpected signed suite")
+    # Explicit snapshots may contain expired metadata; exact version and hashes remain required.
+    if "snapshot.ubuntu.com" not in base and "Valid-Until" in fields:
+        require(parsedate_to_datetime(fields["Valid-Until"]) >= datetime.now(timezone.utc),
+                "Expired live Ubuntu index")
+    path = f"{component}/source/Sources.xz"
+    size, digest = checksums(fields["SHA256"])[path]
+    require(size <= MAX_INDEX, "Compressed Sources index too large")
+    compressed = scratch / "Sources.xz"
+    compressed.unlink(missing_ok=True)
+    download(f"{url}/{path}", compressed, size, digest)
+    with lzma.open(compressed, "rb") as stream:
+        raw = stream.read(MAX_UNPACKED_INDEX + 1)
+    require(len(raw) <= MAX_UNPACKED_INDEX, "Sources index too large")
+    matches = []
+    for block in raw.decode("utf-8").split("\n\n"):
+        if not block:
+            continue
+        if f"Package: {wanted[0]}\n" not in block + "\n" or f"Version: {wanted[1]}\n" not in block + "\n":
+            continue
+        record = control(block)
+        if (record.get("Package"), record.get("Version")) == wanted:
+            matches.append(record)
+    require(len(matches) <= 1, "Ambiguous exact source record")
+    return matches[0] if matches else None
+
+
+def dsc_control(raw):
+    text = raw.decode("utf-8")
+    if text.startswith("-----BEGIN PGP SIGNED MESSAGE-----"):
+        # The .dsc bytes are already authenticated by the signed Sources index.
+        text = text.split("\n\n", 1)[1].split("\n-----BEGIN PGP SIGNATURE-----", 1)[0]
+        text = "\n".join(line[2:] if line.startswith("- ") else line for line in text.splitlines())
+    return control(text)
+
+
+def verify_dsc(wanted, record_files, dsc):
+    fields = dsc_control(dsc.read_bytes())
+    require((fields["Source"], fields["Version"]) == wanted, "Wrong .dsc source/version")
+    require(checksums(fields["Checksums-Sha256"]) ==
+            {n: v for n, v in record_files.items() if n != dsc.name},
+            ".dsc and authenticated index component hashes differ")
+
+
+def get_source(wanted, output, scratch, snapshot, pocket, component, remaining):
+    bases = [f"https://snapshot.ubuntu.com/ubuntu/{snapshot}"] if snapshot else []
+    # Only official, signed repositories and exact names. No automatic arbitrary snapshot guessing.
+    for p in ([pocket] if pocket else POCKETS):
+        base = bases[0] if bases else ("https://security.ubuntu.com/ubuntu"
+                                     if p.endswith("-security") else "https://archive.ubuntu.com/ubuntu")
+        for c in ([component] if component else COMPONENTS):
+            record = index_record(wanted, base, p, c, scratch)
+            if record is None:
+                continue
+            directory = record["Directory"]
+            require(re.fullmatch(r"pool/(main|universe)/[A-Za-z0-9+.\-/]+", directory)
+                    and all(part not in ("", ".", "..") for part in directory.split("/")),
+                    "Unsafe source directory")
+            files = checksums(record["Checksums-Sha256"])
+            total = sum(size for size, _ in files.values())
+            require(0 < total < remaining and all(SAFE_FILE.fullmatch(n) for n in files),
+                    "Source set too large or unsafe file name")
+            dscs = [n for n in files if n.endswith(".dsc")]
+            require(len(dscs) == 1, "Expected exactly one .dsc")
+            output.mkdir()
+            for name, (size, digest) in sorted(files.items()):
+                download(f"{base}/{directory}/{name}", output / name, size, digest)
+            verify_dsc(wanted, files, output / dscs[0])
+            return total, f"{base} {p}/{c}"
+    raise ValueError(f"Exact source not found: {wanted[0]} {wanted[1]}; specify an official snapshot")
+
+
+def prepare(args):
+    require(bool(args.package) == bool(args.version), "Supply both package and version or neither")
+    require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")
+    require(not args.snapshot or args.package, "Snapshots require an explicit source identity")
+    requested = {pair(args.package, args.version)} if args.package else discover()
+    if not requested:
+        print("No missing identities detected")
+        return
+    missing = requested - catalog_pairs()
+    if not missing:
+        print("All requested source identities already archived")
+        return
+    print("Missing:", sorted(missing))
+    if args.dry_run:
+        return
+    out = args.output
+    require(not out.exists(), "Output directory already exists")
+    out.mkdir()
+    raw = "".join(f"{n}\t{v}\n" for n, v in sorted(missing)).encode()
+    manifest_hash = hashlib.sha256(raw).hexdigest()
+    tag = "ubuntu-" + manifest_hash[:12]
+    archive = f"ubuntu-sources-{manifest_hash[:12]}.tar"
+    (out / "source-pairs.tsv").write_bytes(raw)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        payload = root / "payload"
+        payload.mkdir()
+        scratch = root / "index"
+        scratch.mkdir()
+        total = 0
+        origins = []
+        for n, v in sorted(missing):
+            size, origin = get_source((n, v), payload / n, scratch, args.snapshot,
+                                      args.pocket, args.component, MAX_ARCHIVE - total)
+            total += size
+            origins.append(f"{n} {v}: {origin}")
+        files = sorted(p for p in payload.rglob("*") if p.is_file())
+        sums = "".join(f"{sha(p)}  {p.relative_to(payload)}\n" for p in files)
+        (out / "SOURCE-SHA256SUMS").write_text(sums)
+        with tarfile.open(out / archive, "w") as tar:
+            for p in files:
+                info = tar.gettarinfo(str(p), arcname=str(p.relative_to(payload)))
+                info.uid = info.gid = info.mtime = 0
+                info.uname = info.gname = ""
+                info.mode = 0o644
+                with p.open("rb") as stream:
+                    tar.addfile(info, stream)
+    require((out / archive).stat().st_size <= MAX_ARCHIVE, "Archive exceeds publication size limit")
+    (out / "SHA256SUMS").write_text("".join(
+        f"{sha(out / name)}  {name}\n" for name in (archive, "source-pairs.tsv", "SOURCE-SHA256SUMS")))
+    (out / "plan.json").write_text(json.dumps({
+        "distribution": "ubuntu", "scope": "installed-source-pairs",
+        "manifest": f"manifests/{tag}.tsv", "manifest_sha256": manifest_hash,
+        "release_tag": tag, "archive": archive, "state": "published",
+        "origins": origins,
+    }, indent=2) + "\n")
+    print(f"Prepared {tag}: {total} source bytes")
+
+
+def command(*argv):
+    return subprocess.check_output(argv, text=True, timeout=1800)
+
+
+def releases(tag):
+    pages = json.loads(command("gh", "api", "--paginate", "--slurp",
+                              f"repos/{REPO}/releases?per_page=100"))
+    matches = [r for page in pages for r in page if r["tag_name"] == tag]
+    require(len(matches) <= 1, "Duplicate release tag")
+    return matches[0] if matches else None
+
+
+def publish(out):
+    require(os.environ.get("GITHUB_REPOSITORY", "").lower() == REPO.lower()
+            and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong publication repository/ref")
+    plan = json.loads((out / "plan.json").read_text())
+    tag, archive = plan["release_tag"], plan["archive"]
+    manifest_hash = sha(out / "source-pairs.tsv")
+    require(tag == "ubuntu-" + manifest_hash[:12]
+            and archive == f"ubuntu-sources-{manifest_hash[:12]}.tar"
+            and plan["manifest_sha256"] == manifest_hash
+            and plan["manifest"] == f"manifests/{tag}.tsv", "Invalid prepared release identity")
+    names = (archive, "source-pairs.tsv", "SOURCE-SHA256SUMS", "SHA256SUMS")
+    catalog = json.loads(Path("catalog.json").read_text())
+    if any(entry["release_tag"] == tag for entry in catalog["sets"]):
+        raise ValueError("Catalog changed since prepare; run again")
+    existing = releases(tag)
+    if existing is None:
+        command("gh", "release", "create", tag, "--repo", REPO, "--draft", "--target",
+                os.environ["GITHUB_SHA"], "--title", f"Ubuntu source set {tag.removeprefix('ubuntu-')}",
+                "--notes", "Exact source files authenticated against signed Ubuntu indexes and .dsc hashes.\n"
+                + "\n".join(plan["origins"]) + "\nThird-party licenses remain applicable.")
+        existing = releases(tag)
+    require(existing is not None, "Release creation not confirmed")
+    assets = {a["name"]: a for a in existing["assets"]}
+    require(set(assets).issubset(names), "Unexpected existing release assets")
+    for name in names:
+        local = out / name
+        if name in assets:
+            require(assets[name]["digest"] == "sha256:" + sha(local)
+                    and assets[name]["size"] == local.stat().st_size, "Existing asset differs; never overwrite")
+        else:
+            require(existing["draft"], "Public release incomplete; manual review required")
+            command("gh", "release", "upload", tag, str(local), "--repo", REPO)
+    if existing["draft"]:
+        command("gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
+    # Re-download only this new set without authentication. Catalog admission is last.
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in names:
+            local = out / name
+            download(f"{RELEASES}/{tag}/{name}", Path(tmp) / name, local.stat().st_size, sha(local))
+    plan.pop("origins")
+    plan["public_download_verified_on"] = datetime.now(timezone.utc).date().isoformat()
+    plan["verification_scope"] = "GitHub Actions anonymous SHA-256 verification of four release assets; signed Ubuntu InRelease, Sources index and .dsc component hashes"
+    catalog["sets"].append(plan)
+    Path(plan["manifest"]).write_bytes((out / "source-pairs.tsv").read_bytes())
+    Path("catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
+    command("git", "config", "user.name", "github-actions[bot]")
+    command("git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+    command("git", "add", "--", "catalog.json", plan["manifest"])
+    command("git", "commit", "-m", f"Archive verified Ubuntu source set {tag}")
+    # Non-forced push: concurrent changes are never overwritten.
+    command("gh", "auth", "setup-git", "--hostname", "github.com")
+    command("git", "push", "origin", "HEAD:refs/heads/main")
+    print(f"Published and cataloged {tag}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("prepare", "publish", "probe"))
+    parser.add_argument("--package", default="")
+    parser.add_argument("--version", default="")
+    parser.add_argument("--snapshot", default="")
+    parser.add_argument("--pocket", choices=("", *POCKETS), default="")
+    parser.add_argument("--component", choices=("", *COMPONENTS), default="")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.mode == "probe":
+        print("Public discovery:", sorted(discover()))
+    elif args.mode == "prepare":
+        require(args.output is not None, "Missing output")
+        prepare(args)
+    else:
+        require(args.output is not None, "Missing output")
+        publish(args.output)
+
+
+if __name__ == "__main__":
+    main()
