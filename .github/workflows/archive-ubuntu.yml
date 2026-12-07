@@ -1,0 +1,104 @@
+name: Archive missing Ubuntu sources
+
+on:
+  pull_request:
+    paths:
+      - "scripts/**"
+      - ".github/workflows/archive-ubuntu.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/archive_ubuntu.py"
+      - ".github/workflows/archive-ubuntu.yml"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Exact source package (leave both package/version blank for discovery)"
+        type: string
+      version:
+        description: "Exact source version"
+        type: string
+      pocket:
+        description: "Optional Ubuntu 26.04 pocket (blank searches supported pockets)"
+        type: choice
+        options: ["", "resolute-updates", "resolute-security", "resolute"]
+      component:
+        description: "Optional component (blank searches main and universe)"
+        type: choice
+        options: ["", "main", "universe"]
+      snapshot:
+        description: "Optional official Ubuntu snapshot timestamp YYYYMMDDTHHMMSSZ"
+        type: string
+      dry_run:
+        description: "Discover/check only; no source download or write"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "23 */2 * * *"
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      pairs: ${{ steps.discovery.outputs.pairs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Discover missing identities (read-only token)
+        id: discovery
+        if: github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package == '' && inputs.version == '')
+        env:
+          DISCOVERY_TOKEN: ${{ github.token }}
+        run: python3 scripts/archive_ubuntu.py probe
+
+  archive:
+    needs: test
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: ubuntu-source-archive
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the selected catalog is current
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+      - name: Prepare missing sources without a publication token
+        env:
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          POCKET: ${{ inputs.pocket }}
+          COMPONENT: ${{ inputs.component }}
+          SNAPSHOT: ${{ inputs.snapshot }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DISCOVERED: ${{ needs.test.outputs.pairs }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          python3 scripts/archive_ubuntu.py prepare \
+            --package "$PACKAGE" --version "$VERSION" --pocket "$POCKET" --pairs-json "$DISCOVERED" \
+            --component "$COMPONENT" --snapshot "$SNAPSHOT" \
+            --output "$RUNNER_TEMP/ubuntu-source-set" "${args[@]}"
+      - name: Publish verified sources and append catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$RUNNER_TEMP/ubuntu-source-set/plan.json" ]]; then exit 0; fi
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          python3 scripts/archive_ubuntu.py publish --output "$RUNNER_TEMP/ubuntu-source-set"
