@@ -62,13 +62,7 @@ jobs:
 
   archive:
     needs: test
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && github.actor_id == '16572400' &&
-        (inputs.package != '' || inputs.version != '')) ||
-       ((github.event_name == 'schedule' || github.event_name == 'push' ||
-         (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400')) &&
-        needs.test.outputs.pairs != '' && needs.test.outputs.pairs != '[]'))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400')) && needs.test.outputs.pairs != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
