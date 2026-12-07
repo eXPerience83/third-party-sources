@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Read-only, bounded Edge retry decision; no publication credentials."""
+from datetime import datetime, timezone, timedelta
+import json
+import os
+import re
+import archive_ubuntu as archive
+
+WORKFLOW = "publish-edge-amd64.yml"
+MAX_ATTEMPTS = 3
+MAX_AGE = timedelta(hours=24)
+CATALOG = "https://raw.githubusercontent.com/eXPerience83/third-party-sources/main/catalog.json"
+
+
+def trusted_run(run, source):
+    return (run["head_sha"] == source and run["head_branch"] == "main"
+            and run["head_repository"]["full_name"].lower() == archive.CONSUMER.lower()
+            and run["path"].split("@")[0] == ".github/workflows/" + WORKFLOW
+            and run["event"] in ("push", "schedule", "workflow_dispatch"))
+
+
+def candidate(token, now=None):
+    now = now or datetime.now(timezone.utc)
+    source = archive.api("branches/main")["commit"]["sha"]
+    archive.require(re.fullmatch(r"[a-f0-9]{40}", source), "Invalid main identity")
+    runs = archive.api(f"actions/workflows/{WORKFLOW}/runs?branch=main&per_page=5")["workflow_runs"]
+    eligible = [r for r in runs if trusted_run(r, source)]
+    if not eligible:
+        return None
+    run = max(eligible, key=lambda r: r["id"])
+    if run["status"] != "completed" or run["conclusion"] != "failure":
+        return None
+    attempt = run["run_attempt"]
+    archive.require(type(run["id"]) is int and run["id"] > 0
+                    and type(attempt) is int and attempt > 0, "Invalid run identity")
+    age = now - datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+    if attempt >= MAX_ATTEMPTS or age < timedelta(0) or age > MAX_AGE:
+        print("Retry limit or age reached; inspect the original publication.")
+        return None
+    job, *steps = archive.WORKFLOWS[WORKFLOW]
+    missing = archive.publication_missing(run, job, steps, token)
+    if not missing:
+        print("Latest failure is not an explicit pre-export source mismatch.")
+        return None
+    catalog = json.loads(archive.read(CATALOG))
+    if not missing <= archive.catalog_pairs(catalog):
+        print("Waiting for verified public source archive:", sorted(missing))
+        return None
+    return run["id"], source, attempt
+
+
+def main():
+    archive.require(os.environ.get("GITHUB_REPOSITORY", "").lower() == archive.CONSUMER.lower()
+                    and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong recovery repository/ref")
+    result = candidate(os.environ.get("DISCOVERY_TOKEN", ""))
+    if result is None:
+        print("No eligible Edge retry.")
+        return
+    run_id, source, attempt = result
+    print(f"Verified sources available; eligible Edge run {run_id}, attempt {attempt}, source {source}")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+        stream.write(f"run_id={run_id}\nsource={source}\nattempt={attempt}\n")
+
+
+if __name__ == "__main__":
+    main()

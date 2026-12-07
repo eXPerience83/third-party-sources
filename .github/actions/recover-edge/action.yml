@@ -1,0 +1,20 @@
+name: Check Edge source recovery
+description: Read-only decision for a trusted failed Edge publication with verified source availability.
+outputs:
+  run_id:
+    description: Eligible publication run ID, or empty.
+    value: ${{ steps.check.outputs.run_id }}
+  source:
+    description: Exact current main source revision.
+    value: ${{ steps.check.outputs.source }}
+  attempt:
+    description: Current publication attempt.
+    value: ${{ steps.check.outputs.attempt }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        DISCOVERY_TOKEN: ${{ github.token }}
+      run: python3 "$GITHUB_ACTION_PATH/../../../scripts/recover_edge.py"
