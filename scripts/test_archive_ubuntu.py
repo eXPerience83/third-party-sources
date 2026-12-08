@@ -55,6 +55,40 @@ class ArchiveTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 a.parse_file_manifest(bad)
 
+    def test_debian_catalog_is_profile_scoped_and_fails_closed(self):
+        ubuntu = "ubuntu-files-" + "a" * 12
+        debian = "debian-trixie-files-" + "b" * 12
+        identity = ("demo", "1.0-1")
+        raw = (f"demo\t1.0-1\tdemo.dsc\t20\t{'1' * 64}\t{debian}\n"
+               f"demo\t1.0-1\tdemo.tar.gz\t100\t{'2' * 64}\t{debian}\n").encode()
+        row = {"distribution": "debian", "profile": "trixie-main",
+               "scope": "installed-source-files", "state": "published",
+               "release_tag": debian, "public_download_verified_on": "2026-12-08",
+               "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        catalog = {"schema_version": 1, "sets": [row]}
+        with patch.object(a, "read", return_value=raw) as read, patch.object(a, "public_asset") as head:
+            self.assertEqual(a.catalog_pairs(catalog), set())
+            read.assert_not_called()
+            head.assert_not_called()
+            reusable = {}
+            self.assertEqual(a.catalog_pairs(catalog, distribution="debian", reusable=reusable), {identity})
+            self.assertEqual(len(reusable), 2)
+            self.assertEqual(head.call_count, 2)
+        with self.assertRaises(ValueError):
+            a.parse_file_manifest(raw)
+        with self.assertRaises(ValueError):
+            a.parse_file_manifest(raw.replace(debian.encode(), ubuntu.encode()), distribution="debian")
+        for changed in ({"profile": "bookworm-main"}, {"scope": "installed-source-pairs"},
+                        {"public_download_verified_on": None}):
+            with self.assertRaises(ValueError):
+                a.catalog_pairs({"schema_version": 1, "sets": [{**row, **changed}]}, distribution="debian")
+        self.assertNotEqual(a.source_set_tag({identity}),
+                            a.source_set_tag({identity}, distribution="debian"))
+        with patch.object(a, "read", return_value=raw), patch.object(
+                a, "public_asset", side_effect=OSError("missing Debian file")):
+            with self.assertRaises(OSError):
+                a.catalog_pairs(catalog, distribution="debian")
+
     def test_catalog_mixed_legacy_and_direct_scope(self):
         raw = b"demo\t1.0-1\n"
         legacy = {"distribution": "ubuntu", "scope": "installed-source-pairs",
@@ -135,7 +169,8 @@ class ArchiveTests(unittest.TestCase):
         with patch("sys.argv", ["archive_ubuntu.py", "audit-catalog"]), patch.object(
                 a, "catalog_pairs", return_value={("demo", "1")}) as compare:
             a.main()
-            compare.assert_called_once_with()
+            self.assertEqual(compare.call_count, 2)
+            self.assertEqual(compare.call_args_list[1].kwargs, {"distribution": "debian"})
         for result in (set(), OSError("historical asset missing")):
             with self.subTest(result=result), patch("sys.argv", ["archive_ubuntu.py", "audit-catalog"]), patch.object(
                     a, "catalog_pairs", side_effect=result if isinstance(result, OSError) else None,
@@ -379,6 +414,49 @@ class ArchiveTests(unittest.TestCase):
                     a.release_assets(tag, out, (local.name,), [])
                 call.assert_not_called()
 
+    def test_debian_prepare_is_local_and_profile_scoped(self):
+        original = b"original"
+        digest = hashlib.sha256(original).hexdigest()
+        wanted = ("demo", "1.0-1")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "prepared"
+            args = a.argparse.Namespace(package=wanted[0], version=wanted[1], snapshot="",
+                                        pocket="trixie", component="main", pairs_json="",
+                                        dry_run=False, output=out, distribution="debian", keyring=None)
+
+            def apt(scratch, *args, **kwargs):
+                self.assertEqual(kwargs["distribution"], "debian")
+                (scratch / "sources.list").write_text("deb-src https://deb.debian.org/debian trixie main\n")
+                return {}
+
+            def acquire(identity, payload, env, remaining, *, staged, distribution):
+                self.assertEqual(identity, wanted)
+                self.assertEqual(distribution, "debian")
+                payload.mkdir()
+                dsc = (f"Source: demo\nVersion: 1.0-1\nChecksums-Sha256:\n"
+                       f" {digest} {len(original)} demo.tar.gz\n").encode()
+                (payload / "demo.dsc").write_bytes(dsc)
+                (payload / "demo.tar.gz").write_bytes(original)
+                return {"demo.dsc": (len(dsc), hashlib.sha256(dsc).hexdigest()),
+                        "demo.tar.gz": (len(original), digest)}
+
+            with patch.object(a, "catalog_pairs", return_value=set()) as catalog, patch.object(
+                    a, "apt_environment", side_effect=apt), patch.object(
+                    a, "get_source", side_effect=acquire), patch.object(a, "release_assets") as release:
+                a.prepare(args)
+                self.assertEqual(catalog.call_args.kwargs["distribution"], "debian")
+                release.assert_not_called()
+            plan = json.loads((out / "plan.json").read_text())
+            self.assertEqual(plan["profile"], "trixie-main")
+            self.assertEqual(plan["distribution"], "debian")
+            self.assertEqual(set(a.parse_file_manifest((out / "source-files.tsv").read_bytes(),
+                                                      distribution="debian")), {wanted})
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main"}), patch.object(
+                    a, "release_assets") as release:
+                with self.assertRaises(ValueError):
+                    a.publish(out)
+                release.assert_not_called()
+
     def test_prepare_batch_updates_once_and_reuses_original(self):
         identities = {("demo", "1.0-1"), ("demo", "1.0-2")}
         original = b"original source"
@@ -388,11 +466,11 @@ class ArchiveTests(unittest.TestCase):
             out = Path(tmp) / "prepared"
             args = a.argparse.Namespace(package="", version="", snapshot="", pocket="",
                                         component="", pairs_json=json.dumps(sorted(identities)),
-                                        dry_run=False, output=out)
-            def apt_environment(scratch, *args):
+                                        dry_run=False, output=out, distribution="ubuntu", keyring=None)
+            def apt_environment(scratch, *args, **kwargs):
                 (scratch / "sources.list").write_text("deb-src https://archive.ubuntu.com/ubuntu resolute main\n")
                 return {"APT_CONFIG": str(scratch / "apt.conf")}
-            def get_source(wanted, output, env, remaining, *, staged=None):
+            def get_source(wanted, output, env, remaining, *, staged=None, distribution="ubuntu"):
                 self.assertEqual(staged, out)
                 output.mkdir()
                 dsc = (f"Source: {wanted[0]}\nVersion: {wanted[1]}\nChecksums-Sha256:\n"
@@ -401,7 +479,7 @@ class ArchiveTests(unittest.TestCase):
                 (output / f"demo_{wanted[1]}.dsc").write_bytes(dsc)
                 return {"demo_1.0.orig.tar.gz": (len(original), digest),
                         f"demo_{wanted[1]}.dsc": (len(dsc), hashlib.sha256(dsc).hexdigest())}
-            def catalog(*args, reusable=None):
+            def catalog(*args, reusable=None, distribution="ubuntu"):
                 reusable[digest] = (len(original), old)
                 return set()
             with patch.object(a, "catalog_pairs", side_effect=catalog), patch.object(
@@ -505,7 +583,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
-                                    dry_run=False, output=Path("/not-created"))
+                                    dry_run=False, output=Path("/not-created"), distribution="ubuntu", keyring=None)
         with patch.object(a, "catalog_pairs", return_value={("linux", "7.0.0-48.48")}), \
              patch.object(a, "get_source") as get:
             a.prepare(args)
@@ -513,7 +591,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_dry_run_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
-                                    dry_run=True, output=Path("/not-created"))
+                                    dry_run=True, output=Path("/not-created"), distribution="ubuntu", keyring=None)
         with patch.object(a, "catalog_pairs", return_value=set()), patch.object(a, "get_source") as get:
             a.prepare(args)
             get.assert_not_called()
