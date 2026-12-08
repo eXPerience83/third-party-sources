@@ -414,6 +414,49 @@ class ArchiveTests(unittest.TestCase):
                     a.release_assets(tag, out, (local.name,), [])
                 call.assert_not_called()
 
+    def test_debian_prepare_is_local_and_profile_scoped(self):
+        original = b"original"
+        digest = hashlib.sha256(original).hexdigest()
+        wanted = ("demo", "1.0-1")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "prepared"
+            args = a.argparse.Namespace(package=wanted[0], version=wanted[1], snapshot="",
+                                        pocket="trixie", component="main", pairs_json="",
+                                        dry_run=False, output=out, distribution="debian", keyring=None)
+
+            def apt(scratch, *args, **kwargs):
+                self.assertEqual(kwargs["distribution"], "debian")
+                (scratch / "sources.list").write_text("deb-src https://deb.debian.org/debian trixie main\n")
+                return {}
+
+            def acquire(identity, payload, env, remaining, *, staged, distribution):
+                self.assertEqual(identity, wanted)
+                self.assertEqual(distribution, "debian")
+                payload.mkdir()
+                dsc = (f"Source: demo\nVersion: 1.0-1\nChecksums-Sha256:\n"
+                       f" {digest} {len(original)} demo.tar.gz\n").encode()
+                (payload / "demo.dsc").write_bytes(dsc)
+                (payload / "demo.tar.gz").write_bytes(original)
+                return {"demo.dsc": (len(dsc), hashlib.sha256(dsc).hexdigest()),
+                        "demo.tar.gz": (len(original), digest)}
+
+            with patch.object(a, "catalog_pairs", return_value=set()) as catalog, patch.object(
+                    a, "apt_environment", side_effect=apt), patch.object(
+                    a, "get_source", side_effect=acquire), patch.object(a, "release_assets") as release:
+                a.prepare(args)
+                self.assertEqual(catalog.call_args.kwargs["distribution"], "debian")
+                release.assert_not_called()
+            plan = json.loads((out / "plan.json").read_text())
+            self.assertEqual(plan["profile"], "trixie-main")
+            self.assertEqual(plan["distribution"], "debian")
+            self.assertEqual(set(a.parse_file_manifest((out / "source-files.tsv").read_bytes(),
+                                                      distribution="debian")), {wanted})
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main"}), patch.object(
+                    a, "release_assets") as release:
+                with self.assertRaises(ValueError):
+                    a.publish(out)
+                release.assert_not_called()
+
     def test_prepare_batch_updates_once_and_reuses_original(self):
         identities = {("demo", "1.0-1"), ("demo", "1.0-2")}
         original = b"original source"
@@ -540,7 +583,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
-                                    dry_run=False, output=Path("/not-created"))
+                                    dry_run=False, output=Path("/not-created"), distribution="ubuntu", keyring=None)
         with patch.object(a, "catalog_pairs", return_value={("linux", "7.0.0-48.48")}), \
              patch.object(a, "get_source") as get:
             a.prepare(args)
@@ -548,7 +591,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_dry_run_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
-                                    dry_run=True, output=Path("/not-created"))
+                                    dry_run=True, output=Path("/not-created"), distribution="ubuntu", keyring=None)
         with patch.object(a, "catalog_pairs", return_value=set()), patch.object(a, "get_source") as get:
             a.prepare(args)
             get.assert_not_called()
