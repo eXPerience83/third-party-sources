@@ -147,22 +147,72 @@ def parse_pairs(raw):
     return result
 
 
+def parse_file_manifest(raw):
+    """Native source filenames, exact bytes and direct release asset locators."""
+    records = {}
+    locations = {}
+    for line in raw.decode("utf-8").splitlines():
+        name, version, filename, size, digest, tag = line.split("\t")
+        identity = pair(name, version)
+        require(SAFE_FILE.fullmatch(filename) and size.isascii() and size.isdecimal()
+                and 0 < int(size) <= MAX_ARCHIVE and HASH.fullmatch(digest)
+                and re.fullmatch(r"ubuntu-files-[0-9a-f]{12}", tag),
+                "Invalid direct source file record")
+        files = records.setdefault(identity, {})
+        require(filename not in files, "Duplicate native source filename")
+        files[filename] = (int(size), digest, tag)
+        locator = (tag, digest)
+        require(locations.setdefault(locator, int(size)) == int(size),
+                "Conflicting direct source file size")
+    require(records, "Empty direct source manifest")
+    for files in records.values():
+        require(len(files) >= 2 and sum(n.endswith(".dsc") for n in files) == 1,
+                "Incomplete native source set")
+        require(sum(size for size, _, _ in files.values()) <= MAX_ARCHIVE,
+                "Direct source set exceeds size limit")
+    return records
+
+
+def public_asset(url):
+    with urlopen(Request(url, method="HEAD"), timeout=60) as res:
+        require(res.geturl().startswith("https://"), "Insecure archive redirect")
+
+
+def direct_source_pairs(entry, checked_assets):
+    tag = entry["release_tag"]
+    require(re.fullmatch(r"ubuntu-files-[0-9a-f]{12}", tag), "Invalid direct release tag")
+    raw = read(f"{RELEASES}/{tag}/source-files.tsv")
+    require(hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
+            "Direct source manifest mismatch")
+    records = parse_file_manifest(raw)
+    locators = {(tag, digest) for files in records.values()
+                for _, digest, tag in files.values()}
+    for release, digest in sorted(locators - checked_assets):
+        public_asset(f"{RELEASES}/{release}/sha256-{digest}")
+        checked_assets.add((release, digest))
+    return set(records)
+
+
 def catalog_pairs(catalog=None):
     if catalog is None:
         catalog = json.loads(Path("catalog.json").read_text())
     require(catalog["schema_version"] == 1, "Unsupported catalog")
     result = set()
+    checked_assets = set()
     for entry in catalog["sets"]:
-        if entry["distribution"] != "ubuntu" or entry["scope"] != "installed-source-pairs":
+        if entry["distribution"] != "ubuntu" or entry["scope"] not in (
+                "installed-source-pairs", "installed-source-files"):
             continue
         if entry["state"] != "published" or not entry.get("public_download_verified_on"):
+            continue
+        if entry["scope"] == "installed-source-files":
+            result.update(direct_source_pairs(entry, checked_assets))
             continue
         tag, archive = entry["release_tag"], entry["archive"]
         require(SAFE_FILE.fullmatch(tag) and SAFE_FILE.fullmatch(archive), "Invalid archive identity")
         raw = read(f"{RELEASES}/{tag}/source-pairs.tsv")
         require(hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"], "Catalog manifest mismatch")
-        with urlopen(Request(f"{RELEASES}/{tag}/{archive}", method="HEAD"), timeout=60) as res:
-            require(res.geturl().startswith("https://"), "Insecure archive redirect")
+        public_asset(f"{RELEASES}/{tag}/{archive}")
         result.update(parse_pairs(raw))
     return result
 

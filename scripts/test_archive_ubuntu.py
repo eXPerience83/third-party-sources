@@ -17,6 +17,59 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 a.pair(name, version)
 
+    def test_direct_manifest_reuses_public_assets(self):
+        old = "ubuntu-files-" + "a" * 12
+        new = "ubuntu-files-" + "b" * 12
+        shared, dsc1, dsc2 = ("1" * 64, "2" * 64, "3" * 64)
+        raw = ("\n".join((
+            f"demo\t1.0-1\tdemo_1.0.orig.tar.gz\t100\t{shared}\t{old}",
+            f"demo\t1.0-1\tdemo_1.0-1.dsc\t20\t{dsc1}\t{old}",
+            f"demo\t1.0-2\tdemo_1.0.orig.tar.gz\t100\t{shared}\t{old}",
+            f"demo\t1.0-2\tdemo_1.0-2.dsc\t21\t{dsc2}\t{new}",
+        )) + "\n").encode()
+        entry = {"distribution": "ubuntu", "scope": "installed-source-files",
+                 "release_tag": new, "state": "published",
+                 "public_download_verified_on": "2026-12-08",
+                 "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        catalog = {"schema_version": 1, "sets": [
+            entry, {**entry, "release_tag": old}]}  # repeated locators across sets
+        with patch.object(a, "read", return_value=raw), patch.object(a, "public_asset") as head:
+            self.assertEqual(a.catalog_pairs(catalog), {("demo", "1.0-1"), ("demo", "1.0-2")})
+            self.assertEqual({call.args[0] for call in head.call_args_list}, {
+                f"{a.RELEASES}/{old}/sha256-{shared}", f"{a.RELEASES}/{old}/sha256-{dsc1}",
+                f"{a.RELEASES}/{new}/sha256-{dsc2}"})
+            self.assertEqual(head.call_count, 3)
+        with patch.object(a, "read", return_value=raw), patch.object(
+                a, "public_asset", side_effect=OSError("missing original")):
+            with self.assertRaises(OSError):
+                a.catalog_pairs(catalog)
+        with patch.object(a, "read", return_value=raw + b"\n"), patch.object(a, "public_asset") as head:
+            with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                a.catalog_pairs(catalog)
+            head.assert_not_called()
+        for bad in (b"", raw.splitlines()[0] + b"\n", raw + raw,
+                    raw.replace(b"demo_1.0.orig.tar.gz", b"../orig.tar.gz"),
+                    raw.replace(old.encode(), b"https://outside.example"),
+                    raw.replace(b"\t100\t", b"\t0\t"),
+                    raw.replace(b"\t100\t", b"\t101\t", 1)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                a.parse_file_manifest(bad)
+
+    def test_catalog_mixed_legacy_and_direct_scope(self):
+        raw = b"demo\t1.0-1\n"
+        legacy = {"distribution": "ubuntu", "scope": "installed-source-pairs",
+                  "release_tag": "old", "archive": "sources.tar", "state": "published",
+                  "public_download_verified_on": "2026-12-05",
+                  "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        direct = {**legacy, "scope": "installed-source-files", "release_tag": "ubuntu-files-" + "a" * 12}
+        with patch.object(a, "read", return_value=raw), patch.object(a, "public_asset") as head, patch.object(
+                a, "direct_source_pairs", return_value={("demo", "1.0-2")}) as files:
+            self.assertEqual(a.catalog_pairs({"schema_version": 1, "sets": [
+                legacy, direct, {**direct, "state": "staged"}]}),
+                {("demo", "1.0-1"), ("demo", "1.0-2")})
+            head.assert_called_once_with(f"{a.RELEASES}/old/sources.tar")
+            files.assert_called_once_with(direct, set())
+
     def test_gate_log(self):
         log = (
             "2026-12-07T05:56:17Z #49 0.922 ERROR: Ubuntu archive identity comparison: unmatched (209/210 matched); public image export blocked\n"
