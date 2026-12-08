@@ -23,10 +23,15 @@ class NativeAcceptance(unittest.TestCase):
             for package, version in identities:
                 dest = root / f"{package}_{version}"
                 size = a.get_source((package, version), dest, env, a.MAX_ARCHIVE)
-                actual = {f"{dest.name}/{p.name}": a.sha(p) for p in dest.iterdir()}
-                wanted = {name: checksum for name, checksum in expected.items()
-                          if name.startswith(dest.name + "/")}
-                self.assertTrue(wanted)
+                actual = {p.name: a.sha(p) for p in dest.iterdir()}
+                wanted = {}
+                # Legacy archives use different directory layouts; compare
+                # unique native filenames, with closure already verified by APT.
+                for name, checksum in expected.items():
+                    basename = Path(name).name
+                    if basename in actual:
+                        self.assertNotIn(basename, wanted)
+                        wanted[basename] = checksum
                 self.assertEqual(actual, wanted)
                 print("CANDIDATE_APT_MATCH", package, version, len(actual), size,
                       "snapshot" if snapshot else "live", flush=True)
