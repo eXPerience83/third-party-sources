@@ -31,7 +31,8 @@ class ArchiveTests(unittest.TestCase):
                  "release_tag": new, "state": "published",
                  "public_download_verified_on": "2026-12-08",
                  "manifest_sha256": hashlib.sha256(raw).hexdigest()}
-        catalog = {"schema_version": 1, "sets": [entry]}
+        catalog = {"schema_version": 1, "sets": [
+            entry, {**entry, "release_tag": old}]}  # repeated locators across sets
         with patch.object(a, "read", return_value=raw), patch.object(a, "public_asset") as head:
             self.assertEqual(a.catalog_pairs(catalog), {("demo", "1.0-1"), ("demo", "1.0-2")})
             self.assertEqual({call.args[0] for call in head.call_args_list}, {
@@ -67,7 +68,7 @@ class ArchiveTests(unittest.TestCase):
                 legacy, direct, {**direct, "state": "staged"}]}),
                 {("demo", "1.0-1"), ("demo", "1.0-2")})
             head.assert_called_once_with(f"{a.RELEASES}/old/sources.tar")
-            files.assert_called_once_with(direct)
+            files.assert_called_once_with(direct, set())
 
     def test_gate_log(self):
         log = (

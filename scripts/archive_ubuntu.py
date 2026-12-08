@@ -178,7 +178,7 @@ def public_asset(url):
         require(res.geturl().startswith("https://"), "Insecure archive redirect")
 
 
-def direct_source_pairs(entry):
+def direct_source_pairs(entry, checked_assets):
     tag = entry["release_tag"]
     require(re.fullmatch(r"ubuntu-files-[0-9a-f]{12}", tag), "Invalid direct release tag")
     raw = read(f"{RELEASES}/{tag}/source-files.tsv")
@@ -187,8 +187,9 @@ def direct_source_pairs(entry):
     records = parse_file_manifest(raw)
     locators = {(tag, digest) for files in records.values()
                 for _, digest, tag in files.values()}
-    for release, digest in sorted(locators):
+    for release, digest in sorted(locators - checked_assets):
         public_asset(f"{RELEASES}/{release}/sha256-{digest}")
+        checked_assets.add((release, digest))
     return set(records)
 
 
@@ -197,6 +198,7 @@ def catalog_pairs(catalog=None):
         catalog = json.loads(Path("catalog.json").read_text())
     require(catalog["schema_version"] == 1, "Unsupported catalog")
     result = set()
+    checked_assets = set()
     for entry in catalog["sets"]:
         if entry["distribution"] != "ubuntu" or entry["scope"] not in (
                 "installed-source-pairs", "installed-source-files"):
@@ -204,7 +206,7 @@ def catalog_pairs(catalog=None):
         if entry["state"] != "published" or not entry.get("public_download_verified_on"):
             continue
         if entry["scope"] == "installed-source-files":
-            result.update(direct_source_pairs(entry))
+            result.update(direct_source_pairs(entry, checked_assets))
             continue
         tag, archive = entry["release_tag"], entry["archive"]
         require(SAFE_FILE.fullmatch(tag) and SAFE_FILE.fullmatch(archive), "Invalid archive identity")
