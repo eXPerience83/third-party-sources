@@ -2,10 +2,8 @@
 """Archive exact Ubuntu source identities; never execute downloaded source code."""
 import argparse
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 import hashlib
 import json
-import lzma
 import os
 from pathlib import Path
 import re
@@ -22,7 +20,6 @@ API = f"https://api.github.com/repos/{CONSUMER}"
 KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 MAX_ARCHIVE = 1800 * 1024 * 1024
 MAX_INDEX = 64 * 1024 * 1024
-MAX_UNPACKED_INDEX = 256 * 1024 * 1024
 MAX_METADATA = 1024 * 1024
 MAX_LOG = 32 * 1024 * 1024
 MAX_PAIRS = 5
@@ -227,41 +224,58 @@ def discover(token=""):
     return result
 
 
-def index_record(wanted, base, pocket, component, scratch):
-    """Authenticate InRelease, then exact Sources.xz bytes before reading stanzas."""
-    url = f"{base}/dists/{pocket}"
-    signed = scratch / "InRelease"
-    release = scratch / "Release"
-    signed.write_bytes(read(f"{url}/InRelease", MAX_METADATA))
-    release.unlink(missing_ok=True)
-    subprocess.run(["gpgv", "--keyring", KEYRING, "--output", str(release), str(signed)],
-                   check=True, timeout=60)
-    fields = control(release.read_text())
-    require(fields["Suite"] == pocket and fields["Codename"] == "resolute", "Unexpected signed suite")
-    # Explicit snapshots may contain expired metadata; exact version and hashes remain required.
-    if "snapshot.ubuntu.com" not in base and "Valid-Until" in fields:
-        require(parsedate_to_datetime(fields["Valid-Until"]) >= datetime.now(timezone.utc),
-                "Expired live Ubuntu index")
-    path = f"{component}/source/Sources.xz"
-    size, digest = checksums(fields["SHA256"])[path]
-    require(size <= MAX_INDEX, "Compressed Sources index too large")
-    compressed = scratch / "Sources.xz"
-    compressed.unlink(missing_ok=True)
-    download(f"{url}/{path}", compressed, size, digest)
-    with lzma.open(compressed, "rb") as stream:
-        raw = stream.read(MAX_UNPACKED_INDEX + 1)
-    require(len(raw) <= MAX_UNPACKED_INDEX, "Sources index too large")
+def apt_environment(scratch, snapshot, pocket, component):
+    """Authenticate official source indexes once, with isolated APT state."""
+    pockets = [pocket] if pocket else POCKETS
+    components = [component] if component else COMPONENTS
+    for name in ("lists", "archives", "empty"):
+        (scratch / name).mkdir()
+    (scratch / "status").touch()
+    options = f"signed-by={KEYRING}" + (" check-valid-until=no" if snapshot else "")
+    sources = scratch / "sources.list"
+    origins = []
+    for p in pockets:
+        base = (f"https://snapshot.ubuntu.com/ubuntu/{snapshot}" if snapshot else
+                "https://security.ubuntu.com/ubuntu" if p.endswith("-security") else
+                "https://archive.ubuntu.com/ubuntu")
+        origins.append(f"deb-src [{options}] {base} {p} {' '.join(components)}")
+    sources.write_text("\n".join(origins) + "\n")
+    config = scratch / "apt.conf"
+    config.write_text(
+        f'Dir::Etc::parts "{scratch / "empty"}";\nDir::Etc::main "/dev/null";\n'
+        f'Dir::Etc::sourcelist "{sources}";\nDir::Etc::sourceparts "{scratch / "empty"}";\n'
+        f'Dir::State::lists "{scratch / "lists"}";\nDir::State::status "{scratch / "status"}";\n'
+        f'Dir::Cache::archives "{scratch / "archives"}";\n'
+        'Dir::Cache::pkgcache "";\nDir::Cache::srcpkgcache "";\n'
+        'APT::Update::Error-Mode "any";\nAcquire::Retries "1";\nAcquire::https::Timeout "45";\n'
+        f'Acquire::MaxReleaseFileSize "{MAX_METADATA}";\n')
+    env = dict(os.environ, APT_CONFIG=str(config), LC_ALL="C")
+    subprocess.run(["prlimit", f"--fsize={MAX_INDEX}:{MAX_INDEX}", "--",
+                    "apt-get", "update"], env=env, check=True, timeout=180)
+    targets = subprocess.check_output(
+        ["apt-get", "indextargets", "--format", "$(SUITE) $(CODENAME) $(COMPONENT) $(TRUSTED)",
+         "Identifier: Sources"], env=env, text=True, timeout=30)
+    expected = {f"{p} resolute {c} yes" for p in pockets for c in components}
+    require(set(targets.splitlines()) == expected, "Unexpected authenticated Ubuntu source indexes")
+    return env
+
+
+def source_files(wanted, env):
+    raw = subprocess.check_output(["apt-cache", "--only-source", "showsrc", wanted[0]],
+                                  env=env, text=True, timeout=60)
+    records = [control(block) for block in raw.strip().split("\n\n") if block.strip()]
     matches = []
-    for block in raw.decode("utf-8").split("\n\n"):
-        if not block:
+    for record in records:
+        if (record.get("Package"), record.get("Version")) != wanted:
             continue
-        if f"Package: {wanted[0]}\n" not in block + "\n" or f"Version: {wanted[1]}\n" not in block + "\n":
-            continue
-        record = control(block)
-        if (record.get("Package"), record.get("Version")) == wanted:
-            matches.append(record)
-    require(len(matches) <= 1, "Ambiguous exact source record")
-    return matches[0] if matches else None
+        directory = record["Directory"]
+        require(re.fullmatch(r"pool/(main|universe)/[A-Za-z0-9+.\-/]+", directory)
+                and all(part not in ("", ".", "..") for part in directory.split("/")),
+                "Unsafe source directory")
+        matches.append(checksums(record["Checksums-Sha256"]))
+    require(matches, f"Exact source not found: {wanted[0]} {wanted[1]}; specify an official snapshot")
+    require(all(files == matches[0] for files in matches), "Conflicting exact source records")
+    return matches[0]
 
 
 def dsc_control(raw):
@@ -281,32 +295,24 @@ def verify_dsc(wanted, record_files, dsc):
             ".dsc and authenticated index component hashes differ")
 
 
-def get_source(wanted, output, scratch, snapshot, pocket, component, remaining):
-    bases = [f"https://snapshot.ubuntu.com/ubuntu/{snapshot}"] if snapshot else []
-    # Only official, signed repositories and exact names. No automatic arbitrary snapshot guessing.
-    for p in ([pocket] if pocket else POCKETS):
-        base = bases[0] if bases else ("https://security.ubuntu.com/ubuntu"
-                                     if p.endswith("-security") else "https://archive.ubuntu.com/ubuntu")
-        for c in ([component] if component else COMPONENTS):
-            record = index_record(wanted, base, p, c, scratch)
-            if record is None:
-                continue
-            directory = record["Directory"]
-            require(re.fullmatch(r"pool/(main|universe)/[A-Za-z0-9+.\-/]+", directory)
-                    and all(part not in ("", ".", "..") for part in directory.split("/")),
-                    "Unsafe source directory")
-            files = checksums(record["Checksums-Sha256"])
-            total = sum(size for size, _ in files.values())
-            require(0 < total < remaining and all(SAFE_FILE.fullmatch(n) for n in files),
-                    "Source set too large or unsafe file name")
-            dscs = [n for n in files if n.endswith(".dsc")]
-            require(len(dscs) == 1, "Expected exactly one .dsc")
-            output.mkdir()
-            for name, (size, digest) in sorted(files.items()):
-                download(f"{base}/{directory}/{name}", output / name, size, digest)
-            verify_dsc(wanted, files, output / dscs[0])
-            return total, f"{base} {p}/{c}"
-    raise ValueError(f"Exact source not found: {wanted[0]} {wanted[1]}; specify an official snapshot")
+def get_source(wanted, output, env, remaining):
+    files = source_files(wanted, env)
+    total = sum(size for size, _ in files.values())
+    require(0 < total < remaining and all(0 < size and SAFE_FILE.fullmatch(n)
+            for n, (size, _) in files.items()), "Source set too large or unsafe file name")
+    dscs = [n for n in files if n.endswith(".dsc")]
+    require(len(dscs) == 1, "Expected exactly one .dsc")
+    output.mkdir()
+    subprocess.run(["prlimit", f"--fsize={remaining}:{remaining}", "--", "apt-get",
+                    "source", "--download-only", "--only-source", f"{wanted[0]}={wanted[1]}"],
+                   cwd=output, env=env, check=True, timeout=600)
+    require({p.name for p in output.iterdir()} == set(files), "Unexpected source files")
+    for name, (size, digest) in files.items():
+        path = output / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size == size
+                and sha(path) == digest, f"Download mismatch: {name}")
+    verify_dsc(wanted, files, output / dscs[0])
+    return total
 
 
 def parse_discovered(raw):
@@ -352,12 +358,10 @@ def prepare(args):
         scratch = root / "index"
         scratch.mkdir()
         total = 0
-        origins = []
+        env = apt_environment(scratch, args.snapshot, args.pocket, args.component)
+        origins = (scratch / "sources.list").read_text().splitlines()
         for n, v in sorted(missing):
-            size, origin = get_source((n, v), payload / f"{n}_{v.replace(':', '_')}", scratch, args.snapshot,
-                                      args.pocket, args.component, MAX_ARCHIVE - total)
-            total += size
-            origins.append(f"{n} {v}: {origin}")
+            total += get_source((n, v), payload / f"{n}_{v.replace(':', '_')}", env, MAX_ARCHIVE - total)
         files = sorted(p for p in payload.rglob("*") if p.is_file())
         sums = "".join(f"{sha(p)}  {p.relative_to(payload)}\n" for p in files)
         (out / "SOURCE-SHA256SUMS").write_text(sums)
@@ -492,12 +496,11 @@ def main():
                 stream.write("pairs=" + json.dumps(found, separators=(",", ":")) + "\n")
     elif args.mode == "probe-source":
         wanted = pair(args.package, args.version)
+        require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")
         with tempfile.TemporaryDirectory() as tmp:
-            record = index_record(wanted, "https://archive.ubuntu.com/ubuntu",
-                                  args.pocket or "resolute-updates",
-                                  args.component or "main", Path(tmp))
-            require(record is not None, "Exact source absent from signed index")
-            files = checksums(record["Checksums-Sha256"])
+            env = apt_environment(Path(tmp), args.snapshot, args.pocket or "resolute-updates",
+                                  args.component or "main")
+            files = source_files(wanted, env)
             print("Authenticated source record:", wanted, sorted(files), sum(s for s, _ in files.values()))
     elif args.mode == "prepare":
         require(args.output is not None, "Missing output")
