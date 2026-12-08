@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 from urllib.request import Request
@@ -192,6 +193,27 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     a.source_files(("linux", "7.0.0-48.48"), {})
 
+    def test_public_download_streams_and_rejects_bad_bytes(self):
+        class Response(io.BytesIO):
+            def geturl(self):
+                return "https://example.test/asset"
+
+        data = b"exact source content"
+        digest = hashlib.sha256(data).hexdigest()
+        url = "https://example.test/asset"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "asset"
+            with patch.object(a, "urlopen", return_value=Response(data)):
+                a.download(url, None, len(data), digest)
+            self.assertFalse(dest.exists())
+            with patch.object(a, "urlopen", return_value=Response(data)):
+                a.download(url, dest, len(data), digest)
+            self.assertEqual(dest.read_bytes(), data)
+        for payload in (data[:-1], data + b"x", b"x" * len(data)):
+            with self.subTest(payload=payload), patch.object(a, "urlopen", return_value=Response(payload)):
+                with self.assertRaises(ValueError):
+                    a.download(url, None, len(data), digest)
+
     def test_native_source_download_exact_closure(self):
         wanted = ("linux", "7.0.0-48.48")
         payload = b"source"
@@ -221,6 +243,27 @@ class ArchiveTests(unittest.TestCase):
                     a.subprocess, "run") as run:
                 with self.assertRaisesRegex(ValueError, "unsafe file name"):
                     a.get_source(wanted, root / "unsafe", {}, 1000)
+                run.assert_not_called()
+
+            staged = root / "staged"
+            staged.mkdir()
+            previous = staged / f"sha256-{digest}"
+            previous.write_bytes(payload)
+
+            def apt_reuses_local(*args, **kwargs):
+                native = kwargs["cwd"] / "linux.tar.xz"
+                self.assertEqual(native.read_bytes(), payload)
+                self.assertNotEqual(native.stat().st_ino, previous.stat().st_ino)
+                (kwargs["cwd"] / "linux.dsc").write_bytes(dsc)
+
+            with patch.object(a, "source_files", return_value=files), patch.object(
+                    a.subprocess, "run", side_effect=apt_reuses_local):
+                self.assertEqual(a.get_source(wanted, root / "reused", {}, 1000, staged=staged), files)
+            previous.write_bytes(b"bad")
+            with patch.object(a, "source_files", return_value=files), patch.object(
+                    a.subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "Invalid staged source asset"):
+                    a.get_source(wanted, root / "bad-staged", {}, 1000, staged=staged)
                 run.assert_not_called()
 
     def test_discovered_input(self):
@@ -287,7 +330,8 @@ class ArchiveTests(unittest.TestCase):
             def apt_environment(scratch, *args):
                 (scratch / "sources.list").write_text("deb-src https://archive.ubuntu.com/ubuntu resolute main\n")
                 return {"APT_CONFIG": str(scratch / "apt.conf")}
-            def get_source(wanted, output, env, remaining):
+            def get_source(wanted, output, env, remaining, *, staged=None):
+                self.assertEqual(staged, out)
                 output.mkdir()
                 dsc = (f"Source: {wanted[0]}\nVersion: {wanted[1]}\nChecksums-Sha256:\n"
                        f" {digest} {len(original)} demo_1.0.orig.tar.gz\n").encode()
@@ -343,7 +387,8 @@ class ArchiveTests(unittest.TestCase):
             def download(url, dest, size, digest):
                 data = {"source-files.tsv": raw, f"sha256-{d}": dsc, f"sha256-{h}": orig}[url.rsplit("/", 1)[1]]
                 self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (size, digest))
-                dest.write_bytes(data)
+                if dest is not None:
+                    dest.write_bytes(data)
             cwd = Path.cwd()
             try:
                 os.chdir(root)
@@ -368,7 +413,8 @@ class ArchiveTests(unittest.TestCase):
                         if url.endswith("/source-files.tsv"):
                             self.assertEqual((len(bad_raw), hashlib.sha256(bad_raw).hexdigest()),
                                              (size, digest))
-                            dest.write_bytes(bad_raw)
+                            if dest is not None:
+                                dest.write_bytes(bad_raw)
                         else:
                             download(url, dest, size, digest)
 
@@ -386,7 +432,10 @@ class ArchiveTests(unittest.TestCase):
                         a.publish(out)
                         self.assertEqual(set(release.call_args.args[2]), {"source-files.tsv", f"sha256-{d}"})
                         self.assertEqual(fetch.call_count, 3)
-                        self.assertIn(f"{a.RELEASES}/{old}/sha256-{h}", [c.args[0] for c in fetch.call_args_list])
+                        destinations = {c.args[0]: c.args[1] for c in fetch.call_args_list}
+                        self.assertIsNone(destinations[f"{a.RELEASES}/{old}/sha256-{h}"])
+                        self.assertIsNone(destinations[f"{a.RELEASES}/{tag}/source-files.tsv"])
+                        self.assertIsNotNone(destinations[f"{a.RELEASES}/{tag}/sha256-{d}"])
                         self.assertEqual((root / f"manifests/{tag}.tsv").read_bytes(), raw)
                         self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"][0]["release_tag"], tag)
             finally:
