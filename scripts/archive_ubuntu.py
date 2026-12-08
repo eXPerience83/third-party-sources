@@ -151,7 +151,12 @@ def parse_pairs(raw):
     return result
 
 
-def parse_file_manifest(raw):
+def direct_tag_pattern(distribution):
+    require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
+    return r"ubuntu-files-[0-9a-f]{12}" if distribution == "ubuntu" else r"debian-trixie-files-[0-9a-f]{12}"
+
+
+def parse_file_manifest(raw, *, distribution="ubuntu"):
     """Native source filenames, exact bytes and direct release asset locators."""
     records = {}
     locations = {}
@@ -160,7 +165,7 @@ def parse_file_manifest(raw):
         identity = pair(name, version)
         require(SAFE_FILE.fullmatch(filename) and size.isascii() and size.isdecimal()
                 and 0 < int(size) <= MAX_ARCHIVE and HASH.fullmatch(digest)
-                and re.fullmatch(r"ubuntu-files-[0-9a-f]{12}", tag),
+                and re.fullmatch(direct_tag_pattern(distribution), tag),
                 "Invalid direct source file record")
         files = records.setdefault(identity, {})
         require(filename not in files, "Duplicate native source filename")
@@ -184,11 +189,14 @@ def public_asset(url):
 
 def direct_source_pairs(entry, checked_assets, reusable=None):
     tag = entry["release_tag"]
-    require(re.fullmatch(r"ubuntu-files-[0-9a-f]{12}", tag), "Invalid direct release tag")
+    distribution = entry["distribution"]
+    require(re.fullmatch(direct_tag_pattern(distribution), tag), "Invalid direct release tag")
+    if distribution == "debian":
+        require(entry.get("profile") == "trixie-main", "Invalid Debian source profile")
     raw = read(f"{RELEASES}/{tag}/source-files.tsv")
     require(hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
             "Direct source manifest mismatch")
-    records = parse_file_manifest(raw)
+    records = parse_file_manifest(raw, distribution=distribution)
     locators = {(tag, digest) for files in records.values()
                 for _, digest, tag in files.values()}
     for release, digest in sorted(locators - checked_assets):
@@ -202,12 +210,19 @@ def direct_source_pairs(entry, checked_assets, reusable=None):
     return set(records)
 
 
-def published_ubuntu_entries(catalog):
-    require(catalog["schema_version"] == 1, "Unsupported catalog")
+def published_entries(catalog, distribution="ubuntu"):
+    require(catalog["schema_version"] == 1 and isinstance(catalog["sets"], list),
+            "Unsupported catalog")
+    direct_tag_pattern(distribution)
     for entry in catalog["sets"]:
-        if (entry["distribution"] == "ubuntu"
-                and entry["scope"] in ("installed-source-pairs", "installed-source-files")
-                and entry["state"] == "published" and entry.get("public_download_verified_on")):
+        if entry["distribution"] != distribution or entry["state"] != "published":
+            continue
+        if distribution == "debian":
+            require(entry.get("profile") == "trixie-main"
+                    and entry["scope"] == "installed-source-files"
+                    and entry.get("public_download_verified_on"), "Invalid published Debian source entry")
+        if (entry["scope"] in ("installed-source-pairs", "installed-source-files")
+                and entry.get("public_download_verified_on")):
             yield entry
 
 
@@ -215,7 +230,7 @@ def discovery_catalog_pairs(requested, root=Path(".")):
     """Prefilter the trusted checkout; only public evidence can satisfy a request."""
     catalog = json.loads((root / "catalog.json").read_text())
     candidates = []
-    for entry in published_ubuntu_entries(catalog):
+    for entry in published_entries(catalog):
         tag = entry["release_tag"]
         direct = entry["scope"] == "installed-source-files"
         pattern = r"ubuntu-files-[0-9a-f]{12}" if direct else r"ubuntu-[0-9a-f]{12}"
@@ -234,12 +249,12 @@ def discovery_catalog_pairs(requested, root=Path(".")):
     return catalog_pairs({**catalog, "sets": candidates})
 
 
-def catalog_pairs(catalog=None, *, reusable=None):
+def catalog_pairs(catalog=None, *, reusable=None, distribution="ubuntu"):
     if catalog is None:
         catalog = json.loads(Path("catalog.json").read_text())
     result = set()
     checked_assets = set()
-    for entry in published_ubuntu_entries(catalog):
+    for entry in published_entries(catalog, distribution):
         if entry["scope"] == "installed-source-files":
             result.update(direct_source_pairs(entry, checked_assets, reusable))
             continue
@@ -443,6 +458,9 @@ def parse_discovered(raw):
 
 
 def prepare(args):
+    distribution = args.distribution
+    require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
+    require(distribution == "ubuntu" or args.package, "Debian preparation requires an explicit identity")
     require(bool(args.package) == bool(args.version), "Supply both package and version or neither")
     require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")
     require(not args.snapshot or args.package, "Snapshots require an explicit source identity")
@@ -455,7 +473,7 @@ def prepare(args):
         print("No missing identities detected")
         return
     reusable = {}
-    missing = requested - catalog_pairs(reusable=reusable)
+    missing = requested - catalog_pairs(reusable=reusable, distribution=distribution)
     if not missing:
         print("All requested source identities already archived")
         return
@@ -465,18 +483,20 @@ def prepare(args):
     out = args.output
     require(not out.exists(), "Output directory already exists")
     out.mkdir()
-    tag = source_set_tag(missing)
+    tag = source_set_tag(missing, distribution=distribution)
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scratch = root / "index"
         scratch.mkdir()
         total = 0
-        env = apt_environment(scratch, args.snapshot, args.pocket, args.component)
+        env = apt_environment(scratch, args.snapshot, args.pocket, args.component,
+                              distribution=distribution, keyring=args.keyring)
         origins = (scratch / "sources.list").read_text().splitlines()
         for n, v in sorted(missing):
             payload = root / f"{n}_{v.replace(':', '_')}"
-            files = get_source((n, v), payload, env, MAX_ARCHIVE - total, staged=out)
+            files = get_source((n, v), payload, env, MAX_ARCHIVE - total, staged=out,
+                               distribution=distribution)
             total += sum(size for size, _ in files.values())
             for name, (size, digest) in sorted(files.items()):
                 path = payload / name
@@ -491,10 +511,12 @@ def prepare(args):
             payload.rmdir()
     raw = "".join(rows).encode()
     require(len(raw) <= MAX_METADATA, "Direct source manifest too large")
-    require(set(parse_file_manifest(raw)) == missing, "Missing prepared source identity")
+    require(set(parse_file_manifest(raw, distribution=distribution)) == missing,
+            "Missing prepared source identity")
     (out / "source-files.tsv").write_bytes(raw)
     (out / "plan.json").write_text(json.dumps({
-        "distribution": "ubuntu", "scope": "installed-source-files",
+        "distribution": distribution, "scope": "installed-source-files",
+        **({"profile": "trixie-main"} if distribution == "debian" else {}),
         "manifest": f"manifests/{tag}.tsv",
         "manifest_sha256": hashlib.sha256(raw).hexdigest(),
         "release_tag": tag, "state": "published", "origins": origins,
@@ -503,9 +525,11 @@ def prepare(args):
     print(f"Prepared {tag}: {total} source bytes, {new_bytes} new asset bytes")
 
 
-def source_set_tag(identities):
+def source_set_tag(identities, *, distribution="ubuntu"):
+    direct_tag_pattern(distribution)
     raw = "".join(f"{n}\t{v}\n" for n, v in sorted(identities)).encode()
-    return "ubuntu-files-" + hashlib.sha256(raw).hexdigest()[:12]
+    prefix = "ubuntu-files-" if distribution == "ubuntu" else "debian-trixie-files-"
+    return prefix + hashlib.sha256(raw).hexdigest()[:12]
 
 def command(*argv):
     return subprocess.check_output(argv, text=True, timeout=1800)
@@ -642,9 +666,11 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    if args.mode != "probe-source" and (args.distribution != "ubuntu" or args.keyring is not None
-                                        or args.pocket in DEBIAN_POCKETS):
-        parser.error("Debian profile is read-only until its publication contract is reviewed")
+    if args.mode not in ("probe-source", "prepare") and (args.distribution != "ubuntu"
+            or args.keyring is not None or args.pocket in DEBIAN_POCKETS):
+        parser.error("Debian publication/discovery remains disabled")
+    if args.distribution == "debian" and args.mode == "prepare" and not args.package:
+        parser.error("Debian preparation requires an explicit package/version")
     if args.mode == "probe":
         found = discover(os.environ.get("DISCOVERY_TOKEN", ""))
         found = sorted(found - discovery_catalog_pairs(found)) if found else []
@@ -656,6 +682,8 @@ def main():
         available = catalog_pairs()
         require(available, "No verified published Ubuntu source identities")
         print(f"Historical public source availability: {len(available)} exact Ubuntu identities")
+        debian = catalog_pairs(distribution="debian")
+        print(f"Historical public source availability: {len(debian)} exact Debian Trixie identities")
     elif args.mode == "probe-source":
         wanted = pair(args.package, args.version)
         require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")

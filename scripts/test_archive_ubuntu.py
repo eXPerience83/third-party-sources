@@ -55,6 +55,40 @@ class ArchiveTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 a.parse_file_manifest(bad)
 
+    def test_debian_catalog_is_profile_scoped_and_fails_closed(self):
+        ubuntu = "ubuntu-files-" + "a" * 12
+        debian = "debian-trixie-files-" + "b" * 12
+        identity = ("demo", "1.0-1")
+        raw = (f"demo\t1.0-1\tdemo.dsc\t20\t{'1' * 64}\t{debian}\n"
+               f"demo\t1.0-1\tdemo.tar.gz\t100\t{'2' * 64}\t{debian}\n").encode()
+        row = {"distribution": "debian", "profile": "trixie-main",
+               "scope": "installed-source-files", "state": "published",
+               "release_tag": debian, "public_download_verified_on": "2026-12-08",
+               "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        catalog = {"schema_version": 1, "sets": [row]}
+        with patch.object(a, "read", return_value=raw) as read, patch.object(a, "public_asset") as head:
+            self.assertEqual(a.catalog_pairs(catalog), set())
+            read.assert_not_called()
+            head.assert_not_called()
+            reusable = {}
+            self.assertEqual(a.catalog_pairs(catalog, distribution="debian", reusable=reusable), {identity})
+            self.assertEqual(len(reusable), 2)
+            self.assertEqual(head.call_count, 2)
+        with self.assertRaises(ValueError):
+            a.parse_file_manifest(raw)
+        with self.assertRaises(ValueError):
+            a.parse_file_manifest(raw.replace(debian.encode(), ubuntu.encode()), distribution="debian")
+        for changed in ({"profile": "bookworm-main"}, {"scope": "installed-source-pairs"},
+                        {"public_download_verified_on": None}):
+            with self.assertRaises(ValueError):
+                a.catalog_pairs({"schema_version": 1, "sets": [{**row, **changed}]}, distribution="debian")
+        self.assertNotEqual(a.source_set_tag({identity}),
+                            a.source_set_tag({identity}, distribution="debian"))
+        with patch.object(a, "read", return_value=raw), patch.object(
+                a, "public_asset", side_effect=OSError("missing Debian file")):
+            with self.assertRaises(OSError):
+                a.catalog_pairs(catalog, distribution="debian")
+
     def test_catalog_mixed_legacy_and_direct_scope(self):
         raw = b"demo\t1.0-1\n"
         legacy = {"distribution": "ubuntu", "scope": "installed-source-pairs",
@@ -135,7 +169,8 @@ class ArchiveTests(unittest.TestCase):
         with patch("sys.argv", ["archive_ubuntu.py", "audit-catalog"]), patch.object(
                 a, "catalog_pairs", return_value={("demo", "1")}) as compare:
             a.main()
-            compare.assert_called_once_with()
+            self.assertEqual(compare.call_count, 2)
+            self.assertEqual(compare.call_args_list[1].kwargs, {"distribution": "debian"})
         for result in (set(), OSError("historical asset missing")):
             with self.subTest(result=result), patch("sys.argv", ["archive_ubuntu.py", "audit-catalog"]), patch.object(
                     a, "catalog_pairs", side_effect=result if isinstance(result, OSError) else None,
@@ -388,11 +423,11 @@ class ArchiveTests(unittest.TestCase):
             out = Path(tmp) / "prepared"
             args = a.argparse.Namespace(package="", version="", snapshot="", pocket="",
                                         component="", pairs_json=json.dumps(sorted(identities)),
-                                        dry_run=False, output=out)
-            def apt_environment(scratch, *args):
+                                        dry_run=False, output=out, distribution="ubuntu", keyring=None)
+            def apt_environment(scratch, *args, **kwargs):
                 (scratch / "sources.list").write_text("deb-src https://archive.ubuntu.com/ubuntu resolute main\n")
                 return {"APT_CONFIG": str(scratch / "apt.conf")}
-            def get_source(wanted, output, env, remaining, *, staged=None):
+            def get_source(wanted, output, env, remaining, *, staged=None, distribution="ubuntu"):
                 self.assertEqual(staged, out)
                 output.mkdir()
                 dsc = (f"Source: {wanted[0]}\nVersion: {wanted[1]}\nChecksums-Sha256:\n"
@@ -401,7 +436,7 @@ class ArchiveTests(unittest.TestCase):
                 (output / f"demo_{wanted[1]}.dsc").write_bytes(dsc)
                 return {"demo_1.0.orig.tar.gz": (len(original), digest),
                         f"demo_{wanted[1]}.dsc": (len(dsc), hashlib.sha256(dsc).hexdigest())}
-            def catalog(*args, reusable=None):
+            def catalog(*args, reusable=None, distribution="ubuntu"):
                 reusable[digest] = (len(original), old)
                 return set()
             with patch.object(a, "catalog_pairs", side_effect=catalog), patch.object(
