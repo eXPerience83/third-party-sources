@@ -190,12 +190,50 @@ class ArchiveTests(unittest.TestCase):
                     a.apt_environment(root, "20261127T120000Z", "resolute-updates", "main")
                 self.assertIn("check-valid-until=no", (root / "sources.list").read_text())
 
+    def test_debian_profile_authenticates_exact_signed_codenames(self):
+        for snapshot, pocket, expected_url in (
+                ("", "trixie", "https://deb.debian.org/debian"),
+                ("20261129T220000Z", "trixie-updates",
+                 "https://snapshot.debian.org/archive/debian/20261129T220000Z/"),
+                ("20261204T080500Z", "trixie-security",
+                 "https://snapshot.debian.org/archive/debian-security/20261204T080500Z/")):
+            with self.subTest(pocket=pocket), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with patch.object(a.subprocess, "run") as run, patch.object(
+                        a.subprocess, "check_output", return_value=f"{pocket} main yes\n"):
+                    a.apt_environment(root, snapshot, pocket, "main", distribution="debian")
+                    sources = (root / "sources.list").read_text()
+                    self.assertIn(f"{expected_url} {pocket} main", sources)
+                    self.assertIn("signed-by=" + a.DEBIAN_KEYRING, sources)
+                    self.assertEqual("check-valid-until=no" in sources, bool(snapshot))
+                    run.assert_called_once()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(a.subprocess, "run") as run:
+                for pocket, component, keyring in (
+                        ("resolute", "main", None), ("trixie", "universe", None),
+                        ("trixie", "main", "/tmp/key] trusted=yes")):
+                    with self.assertRaises(ValueError):
+                        a.apt_environment(root, "", pocket, component, distribution="debian", keyring=keyring)
+                run.assert_not_called()
+            with patch.object(a.subprocess, "run"), patch.object(
+                    a.subprocess, "check_output", return_value="bookworm main yes\n"):
+                with self.assertRaisesRegex(ValueError, "Unexpected authenticated"):
+                    a.apt_environment(root, "", "trixie", "main", distribution="debian")
+        with patch("sys.argv", ["archive_ubuntu.py", "prepare", "--distribution", "debian"]), patch.object(
+                a, "prepare") as prepare:
+            with self.assertRaises(SystemExit):
+                a.main()
+            prepare.assert_not_called()
+
     def test_native_source_records_exact_and_conflicting(self):
         digest = hashlib.sha256(b"source").hexdigest()
         record = (f"Package: linux\nVersion: 7.0.0-48.48\nDirectory: pool/main/l/linux\n"
                   f"Checksums-Sha256:\n {digest} 6 linux.dsc\n")
         with patch.object(a.subprocess, "check_output", return_value=record + "\n" + record):
             self.assertEqual(a.source_files(("linux", "7.0.0-48.48"), {}),
+                             {"linux.dsc": (6, digest)})
+            self.assertEqual(a.source_files(("linux", "7.0.0-48.48"), {}, distribution="debian"),
                              {"linux.dsc": (6, digest)})
             with self.assertRaisesRegex(ValueError, "Exact source not found"):
                 a.source_files(("linux", "7.0.0-44.44"), {})
@@ -204,6 +242,10 @@ class ArchiveTests(unittest.TestCase):
             with patch.object(a.subprocess, "check_output", return_value=wrong):
                 with self.assertRaises(ValueError):
                     a.source_files(("linux", "7.0.0-48.48"), {})
+
+        with patch.object(a.subprocess, "check_output", return_value=record.replace("pool/main/", "pool/universe/")):
+            with self.assertRaisesRegex(ValueError, "Unsafe source directory"):
+                a.source_files(("linux", "7.0.0-48.48"), {}, distribution="debian")
 
     def test_public_download_streams_and_rejects_bad_bytes(self):
         class Response(io.BytesIO):

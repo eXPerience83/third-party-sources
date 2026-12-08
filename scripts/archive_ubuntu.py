@@ -31,6 +31,8 @@ HASH = re.compile(r"[0-9a-f]{64}")
 SNAPSHOT = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 POCKETS = ("resolute-updates", "resolute-security", "resolute")
 COMPONENTS = ("main", "universe")
+DEBIAN_POCKETS = ("trixie", "trixie-updates", "trixie-security")
+DEBIAN_KEYRING = "/usr/share/keyrings/debian-archive-keyring.gpg"
 WORKFLOWS = {
     "publish-edge-amd64.yml": ("publish-edge", "Build untagged edge base candidate",
                                "Build untagged edge Remote Dev candidate"),
@@ -307,20 +309,36 @@ def discover(token=""):
     return result
 
 
-def apt_environment(scratch, snapshot, pocket, component):
+def apt_environment(scratch, snapshot, pocket, component, *, distribution="ubuntu", keyring=None):
     """Authenticate official source indexes once, with isolated APT state."""
-    pockets = [pocket] if pocket else POCKETS
-    components = [component] if component else COMPONENTS
+    require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
+    require(not snapshot or SNAPSHOT.fullmatch(snapshot), "Invalid snapshot timestamp")
+    debian = distribution == "debian"
+    allowed_pockets = DEBIAN_POCKETS if debian else POCKETS
+    allowed_components = ("main",) if debian else COMPONENTS
+    require(not pocket or pocket in allowed_pockets, "Unsupported source pocket")
+    require(not component or component in allowed_components, "Unsupported source component")
+    require(debian or keyring is None, "Ubuntu keyring is fixed")
+    keyring = str(keyring or (DEBIAN_KEYRING if debian else KEYRING))
+    require(re.fullmatch(r"/[A-Za-z0-9._/-]+", keyring)
+            and ".." not in Path(keyring).parts, "Unsafe keyring path")
+    pockets = [pocket] if pocket else allowed_pockets
+    components = [component] if component else allowed_components
     for name in ("lists", "archives", "empty"):
         (scratch / name).mkdir()
     (scratch / "status").touch()
-    options = f"signed-by={KEYRING}" + (" check-valid-until=no" if snapshot else "")
+    options = f"signed-by={keyring}" + (" check-valid-until=no" if snapshot else "")
     sources = scratch / "sources.list"
     origins = []
     for p in pockets:
-        base = (f"https://snapshot.ubuntu.com/ubuntu/{snapshot}" if snapshot else
-                "https://security.ubuntu.com/ubuntu" if p.endswith("-security") else
-                "https://archive.ubuntu.com/ubuntu")
+        if debian:
+            archive = "debian-security" if p.endswith("-security") else "debian"
+            base = (f"https://snapshot.debian.org/archive/{archive}/{snapshot}/" if snapshot else
+                    f"https://deb.debian.org/{archive}")
+        else:
+            base = (f"https://snapshot.ubuntu.com/ubuntu/{snapshot}" if snapshot else
+                    "https://security.ubuntu.com/ubuntu" if p.endswith("-security") else
+                    "https://archive.ubuntu.com/ubuntu")
         origins.append(f"deb-src [{options}] {base} {p} {' '.join(components)}")
     sources.write_text("\n".join(origins) + "\n")
     config = scratch / "apt.conf"
@@ -335,15 +353,21 @@ def apt_environment(scratch, snapshot, pocket, component):
     env = dict(os.environ, APT_CONFIG=str(config), LC_ALL="C")
     subprocess.run(["prlimit", f"--fsize={MAX_INDEX}:{MAX_INDEX}", "--",
                     "apt-get", "update"], env=env, check=True, timeout=180)
+    # Debian's suite moves from stable to oldstable; its signed codename stays exact.
+    target_format = ("$(CODENAME) $(COMPONENT) $(TRUSTED)" if debian else
+                     "$(SUITE) $(CODENAME) $(COMPONENT) $(TRUSTED)")
     targets = subprocess.check_output(
-        ["apt-get", "indextargets", "--format", "$(SUITE) $(CODENAME) $(COMPONENT) $(TRUSTED)",
+        ["apt-get", "indextargets", "--format", target_format,
          "Identifier: Sources"], env=env, text=True, timeout=30)
-    expected = {f"{p} resolute {c} yes" for p in pockets for c in components}
+    expected = ({f"{p} {c} yes" for p in pockets for c in components} if debian else
+                {f"{p} resolute {c} yes" for p in pockets for c in components})
     require(set(targets.splitlines()) == expected, "Unexpected authenticated Ubuntu source indexes")
     return env
 
 
-def source_files(wanted, env):
+def source_files(wanted, env, *, distribution="ubuntu"):
+    require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
+    pool = "main" if distribution == "debian" else "main|universe"
     raw = subprocess.check_output(["apt-cache", "--only-source", "showsrc", wanted[0]],
                                   env=env, text=True, timeout=60)
     records = [control(block) for block in raw.strip().split("\n\n") if block.strip()]
@@ -352,7 +376,7 @@ def source_files(wanted, env):
         if (record.get("Package"), record.get("Version")) != wanted:
             continue
         directory = record["Directory"]
-        require(re.fullmatch(r"pool/(main|universe)/[A-Za-z0-9+.\-/]+", directory)
+        require(re.fullmatch(rf"pool/({pool})/[A-Za-z0-9+.\-/]+", directory)
                 and all(part not in ("", ".", "..") for part in directory.split("/")),
                 "Unsafe source directory")
         matches.append(checksums(record["Checksums-Sha256"]))
@@ -379,8 +403,8 @@ def verify_dsc(wanted, record_files, dsc, *, native_name=None):
             ".dsc and authenticated index component hashes differ")
 
 
-def get_source(wanted, output, env, remaining, *, staged=None):
-    files = source_files(wanted, env)
+def get_source(wanted, output, env, remaining, *, staged=None, distribution="ubuntu"):
+    files = source_files(wanted, env, distribution=distribution)
     total = sum(size for size, _ in files.values())
     require(0 < total < remaining and all(0 < size and SAFE_FILE.fullmatch(n)
             for n, (size, _) in files.items()), "Source set too large or unsafe file name")
@@ -610,11 +634,16 @@ def main():
     parser.add_argument("--version", default="")
     parser.add_argument("--pairs-json", default="")
     parser.add_argument("--snapshot", default="")
-    parser.add_argument("--pocket", choices=("", *POCKETS), default="")
+    parser.add_argument("--pocket", choices=("", *POCKETS, *DEBIAN_POCKETS), default="")
+    parser.add_argument("--distribution", choices=("ubuntu", "debian"), default="ubuntu")
+    parser.add_argument("--keyring", type=Path, help="Trusted Debian keyring for read-only probe")
     parser.add_argument("--component", choices=("", *COMPONENTS), default="")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.mode != "probe-source" and (args.distribution != "ubuntu" or args.keyring is not None
+                                        or args.pocket in DEBIAN_POCKETS):
+        parser.error("Debian profile is read-only until its publication contract is reviewed")
     if args.mode == "probe":
         found = discover(os.environ.get("DISCOVERY_TOKEN", ""))
         found = sorted(found - discovery_catalog_pairs(found)) if found else []
@@ -630,9 +659,10 @@ def main():
         wanted = pair(args.package, args.version)
         require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")
         with tempfile.TemporaryDirectory() as tmp:
-            env = apt_environment(Path(tmp), args.snapshot, args.pocket or "resolute-updates",
-                                  args.component or "main")
-            files = source_files(wanted, env)
+            pocket = args.pocket or ("trixie" if args.distribution == "debian" else "resolute-updates")
+            env = apt_environment(Path(tmp), args.snapshot, pocket, args.component or "main",
+                                  distribution=args.distribution, keyring=args.keyring)
+            files = source_files(wanted, env, distribution=args.distribution)
             print("Authenticated source record:", wanted, sorted(files), sum(s for s, _ in files.values()))
     elif args.mode == "prepare":
         require(args.output is not None, "Missing output")
