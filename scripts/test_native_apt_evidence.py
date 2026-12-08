@@ -21,23 +21,24 @@ class NativeAptEvidence(unittest.TestCase):
             expected[name.strip()] = digest
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("lists", "archives", "sources"):
+            for name in ("lists", "archives", "sources", "empty-config"):
                 (root / name).mkdir()
             (root / "status").touch()
             source_list = root / "sources.list"
             source_list.write_text(
                 "deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] "
-                "https://archive.ubuntu.com/ubuntu resolute-updates main\n"
+                "https://archive.ubuntu.com/ubuntu resolute-updates main universe\n"
                 "deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] "
-                "https://security.ubuntu.com/ubuntu resolute-security main\n"
+                "https://security.ubuntu.com/ubuntu resolute-security main universe\n"
                 "deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] "
-                "https://archive.ubuntu.com/ubuntu resolute main\n"
+                "https://archive.ubuntu.com/ubuntu resolute main universe\n"
             )
             config = root / "apt.conf"
             config.write_text(
-                'Dir::Etc::parts "-";\nDir::Etc::main "-";\n'
+                f'Dir::Etc::parts "{root / "empty-config"}";\n'
+                'Dir::Etc::main "/dev/null";\n'
                 f'Dir::Etc::sourcelist "{source_list}";\n'
-                'Dir::Etc::sourceparts "-";\n'
+                f'Dir::Etc::sourceparts "{root / "empty-config"}";\n'
                 f'Dir::State::lists "{root / "lists"}";\n'
                 f'Dir::State::status "{root / "status"}";\n'
                 f'Dir::Cache::archives "{root / "archives"}";\n'
