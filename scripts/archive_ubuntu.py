@@ -342,11 +342,12 @@ def dsc_control(raw):
     return control(text)
 
 
-def verify_dsc(wanted, record_files, dsc):
+def verify_dsc(wanted, record_files, dsc, *, native_name=None):
     fields = dsc_control(dsc.read_bytes())
     require((fields["Source"], fields["Version"]) == wanted, "Wrong .dsc source/version")
-    require(checksums(fields["Checksums-Sha256"]) ==
-            {n: v for n, v in record_files.items() if n != dsc.name},
+    native_name = dsc.name if native_name is None else native_name
+    require(native_name in record_files and checksums(fields["Checksums-Sha256"]) ==
+            {n: v for n, v in record_files.items() if n != native_name},
             ".dsc and authenticated index component hashes differ")
 
 
@@ -541,7 +542,7 @@ def publish(out):
             dsc = next(n for n in files if n.endswith(".dsc"))
             _, digest, release = files[dsc]
             verify_dsc(wanted, {n: (size, h) for n, (size, h, _) in files.items()},
-                       root / f"{release}-{digest}")
+                       root / f"{release}-{digest}", native_name=dsc)
     plan.pop("origins")
     plan["public_download_verified_on"] = datetime.now(timezone.utc).date().isoformat()
     plan["verification_scope"] = "GitHub Actions anonymous SHA-256 verification of manifest and all distinct native source assets; signed Ubuntu indexes and .dsc component hashes"
