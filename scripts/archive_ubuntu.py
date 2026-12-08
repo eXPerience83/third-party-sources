@@ -198,18 +198,44 @@ def direct_source_pairs(entry, checked_assets, reusable=None):
     return set(records)
 
 
+def published_ubuntu_entries(catalog):
+    require(catalog["schema_version"] == 1, "Unsupported catalog")
+    for entry in catalog["sets"]:
+        if (entry["distribution"] == "ubuntu"
+                and entry["scope"] in ("installed-source-pairs", "installed-source-files")
+                and entry["state"] == "published" and entry.get("public_download_verified_on")):
+            yield entry
+
+
+def discovery_catalog_pairs(requested, root=Path(".")):
+    """Prefilter the trusted checkout; only public evidence can satisfy a request."""
+    catalog = json.loads((root / "catalog.json").read_text())
+    candidates = []
+    for entry in published_ubuntu_entries(catalog):
+        tag = entry["release_tag"]
+        direct = entry["scope"] == "installed-source-files"
+        pattern = r"ubuntu-files-[0-9a-f]{12}" if direct else r"ubuntu-[0-9a-f]{12}"
+        require(re.fullmatch(pattern, tag), "Invalid local manifest identity")
+        relative = f"manifests/{tag}.tsv"
+        require(entry["manifest"] == relative, "Invalid local manifest path")
+        path = root / relative
+        require(path.is_file() and not path.is_symlink(), "Missing or unsafe local manifest")
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_METADATA + 1)
+        require(len(raw) <= MAX_METADATA and hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
+                "Local manifest mismatch")
+        pairs = parse_file_manifest(raw) if direct else parse_pairs(raw)
+        if not requested.isdisjoint(pairs):
+            candidates.append(entry)
+    return catalog_pairs({**catalog, "sets": candidates})
+
+
 def catalog_pairs(catalog=None, *, reusable=None):
     if catalog is None:
         catalog = json.loads(Path("catalog.json").read_text())
-    require(catalog["schema_version"] == 1, "Unsupported catalog")
     result = set()
     checked_assets = set()
-    for entry in catalog["sets"]:
-        if entry["distribution"] != "ubuntu" or entry["scope"] not in (
-                "installed-source-pairs", "installed-source-files"):
-            continue
-        if entry["state"] != "published" or not entry.get("public_download_verified_on"):
-            continue
+    for entry in published_ubuntu_entries(catalog):
         if entry["scope"] == "installed-source-files":
             result.update(direct_source_pairs(entry, checked_assets, reusable))
             continue
@@ -576,7 +602,7 @@ def main():
     args = parser.parse_args()
     if args.mode == "probe":
         found = discover(os.environ.get("DISCOVERY_TOKEN", ""))
-        found = sorted(found - catalog_pairs()) if found else []
+        found = sorted(found - discovery_catalog_pairs(found)) if found else []
         print("Public discovery:", found)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
