@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Archive exact Ubuntu source identities; never execute downloaded source code."""
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -67,13 +68,14 @@ def download(url, dest, size, digest):
     remaining = size
     with urlopen(Request(url, headers={"User-Agent": "third-party-source-archive"}), timeout=90) as res:
         require(res.geturl().startswith("https://"), "Insecure redirect")
-        with dest.open("xb") as out:
+        with (dest.open("xb") if dest is not None else nullcontext()) as out:
             while chunk := res.read(min(1024 * 1024, remaining + 1)):
                 remaining -= len(chunk)
                 require(remaining >= 0, "Download exceeds expected size")
                 h.update(chunk)
-                out.write(chunk)
-    require(remaining == 0 and h.hexdigest() == digest, f"Download mismatch: {dest.name}")
+                if out is not None:
+                    out.write(chunk)
+    require(remaining == 0 and h.hexdigest() == digest, f"Download mismatch: {url}")
 
 
 class StripAuthorization(HTTPRedirectHandler):
@@ -377,7 +379,7 @@ def verify_dsc(wanted, record_files, dsc, *, native_name=None):
             ".dsc and authenticated index component hashes differ")
 
 
-def get_source(wanted, output, env, remaining):
+def get_source(wanted, output, env, remaining, *, staged=None):
     files = source_files(wanted, env)
     total = sum(size for size, _ in files.values())
     require(0 < total < remaining and all(0 < size and SAFE_FILE.fullmatch(n)
@@ -385,6 +387,15 @@ def get_source(wanted, output, env, remaining):
     dscs = [n for n in files if n.endswith(".dsc")]
     require(len(dscs) == 1, "Expected exactly one .dsc")
     output.mkdir()
+    # APT verifies and skips already present native files. Copy only assets staged
+    # in this batch; keep the upload copy independent of APT's working directory.
+    if staged is not None:
+        for name, (size, digest) in files.items():
+            previous = staged / f"sha256-{digest}"
+            if previous.is_file():
+                require(not previous.is_symlink() and previous.stat().st_size == size,
+                        "Invalid staged source asset")
+                shutil.copyfile(previous, output / name)
     subprocess.run(["prlimit", f"--fsize={remaining}:{remaining}", "--", "apt-get",
                     "source", "--download-only", "--only-source", f"{wanted[0]}={wanted[1]}"],
                    cwd=output, env=env, check=True, timeout=600)
@@ -440,7 +451,7 @@ def prepare(args):
         origins = (scratch / "sources.list").read_text().splitlines()
         for n, v in sorted(missing):
             payload = root / f"{n}_{v.replace(':', '_')}"
-            files = get_source((n, v), payload, env, MAX_ARCHIVE - total)
+            files = get_source((n, v), payload, env, MAX_ARCHIVE - total, staged=out)
             total += sum(size for size, _ in files.values())
             for name, (size, digest) in sorted(files.items()):
                 path = payload / name
@@ -563,10 +574,14 @@ def publish(out):
     # Verify each distinct public asset once, including reused originals.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        download(f"{RELEASES}/{tag}/source-files.tsv", root / "source-files.tsv",
+        download(f"{RELEASES}/{tag}/source-files.tsv", None,
                  manifest.stat().st_size, sha(manifest))
+        # Only .dsc bytes are needed after streaming hash verification.
+        descriptors = {(release, digest) for files in records.values()
+                       for name, (_, digest, release) in files.items() if name.endswith(".dsc")}
         for (release, digest), size in sorted(locators.items()):
-            download(f"{RELEASES}/{release}/sha256-{digest}", root / f"{release}-{digest}", size, digest)
+            dest = root / f"{release}-{digest}" if (release, digest) in descriptors else None
+            download(f"{RELEASES}/{release}/sha256-{digest}", dest, size, digest)
         for wanted, files in records.items():
             dsc = next(n for n in files if n.endswith(".dsc"))
             _, digest, release = files[dsc]
