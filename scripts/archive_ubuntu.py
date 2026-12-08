@@ -368,7 +368,7 @@ def get_source(wanted, output, env, remaining):
         require(path.is_file() and not path.is_symlink() and path.stat().st_size == size
                 and sha(path) == digest, f"Download mismatch: {name}")
     verify_dsc(wanted, files, output / dscs[0])
-    return total
+    return files
 
 
 def parse_discovered(raw):
@@ -414,16 +414,19 @@ def prepare(args):
         origins = (scratch / "sources.list").read_text().splitlines()
         for n, v in sorted(missing):
             payload = root / f"{n}_{v.replace(':', '_')}"
-            total += get_source((n, v), payload, env, MAX_ARCHIVE - total)
-            for path in sorted(payload.iterdir()):
-                size, digest = path.stat().st_size, sha(path)
+            files = get_source((n, v), payload, env, MAX_ARCHIVE - total)
+            total += sum(size for size, _ in files.values())
+            for name, (size, digest) in sorted(files.items()):
+                path = payload / name
                 known_size, release = reusable.setdefault(digest, (size, tag))
                 require(known_size == size, "Conflicting reusable source size")
-                if release == tag:
-                    dest = out / f"sha256-{digest}"
-                    if not dest.exists():
-                        shutil.copyfile(path, dest)
-                rows.append(f"{n}\t{v}\t{path.name}\t{size}\t{digest}\t{release}\n")
+                dest = out / f"sha256-{digest}"
+                if release == tag and not dest.exists():
+                    shutil.move(path, dest)
+                else:
+                    path.unlink()
+                rows.append(f"{n}\t{v}\t{name}\t{size}\t{digest}\t{release}\n")
+            payload.rmdir()
     raw = "".join(rows).encode()
     require(len(raw) <= MAX_METADATA, "Direct source manifest too large")
     require(set(parse_file_manifest(raw)) == missing, "Missing prepared source identity")

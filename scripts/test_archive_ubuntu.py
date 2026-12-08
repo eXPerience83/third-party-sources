@@ -146,8 +146,7 @@ class ArchiveTests(unittest.TestCase):
             root = Path(tmp)
             with patch.object(a, "source_files", return_value=files), patch.object(
                     a.subprocess, "run", side_effect=download) as run:
-                self.assertEqual(a.get_source(wanted, root / "ok", {}, 1000),
-                                 len(dsc) + len(payload))
+                self.assertEqual(a.get_source(wanted, root / "ok", {}, 1000), files)
                 self.assertIn("linux=7.0.0-48.48", run.call_args.args[0])
                 with self.assertRaisesRegex(ValueError, "Source set too large"):
                     a.get_source(wanted, root / "oversize", {}, 1)
@@ -233,13 +232,15 @@ class ArchiveTests(unittest.TestCase):
                        f" {digest} {len(original)} demo_1.0.orig.tar.gz\n").encode()
                 (output / "demo_1.0.orig.tar.gz").write_bytes(original)
                 (output / f"demo_{wanted[1]}.dsc").write_bytes(dsc)
-                return len(original) + len(dsc)
+                return {"demo_1.0.orig.tar.gz": (len(original), digest),
+                        f"demo_{wanted[1]}.dsc": (len(dsc), hashlib.sha256(dsc).hexdigest())}
             def catalog(*args, reusable=None):
                 reusable[digest] = (len(original), old)
                 return set()
             with patch.object(a, "catalog_pairs", side_effect=catalog), patch.object(
                     a, "apt_environment", side_effect=apt_environment) as apt, patch.object(
-                    a, "get_source", side_effect=get_source) as get:
+                    a, "get_source", side_effect=get_source) as get, patch.object(
+                    a, "sha", side_effect=AssertionError("Already verified source was rehashed")):
                 a.prepare(args)
                 apt.assert_called_once()
                 self.assertEqual(get.call_count, 2)
