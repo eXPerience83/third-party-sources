@@ -15,6 +15,66 @@ def digest(data):
 
 
 class MigrationTests(unittest.TestCase):
+    def test_original_operator_layout_requires_pinned_tar_and_exact_members(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tag = m.ORIGINAL_TAG
+            archive_name = f"ubuntu-sources-{tag[7:]}.tar"
+            identities = b"demo\t1:1.0-1\n"
+            wanted = ("demo", "1:1.0-1")
+            folder = "packages/demo/1:1.0-1"
+            payload = b"original"
+            descriptor = (f"Source: demo\nVersion: 1:1.0-1\nChecksums-Sha256:\n"
+                          f" {digest(payload)} {len(payload)} demo.orig.tar.gz\n").encode()
+            files = {f"{folder}/demo.orig.tar.gz": payload, f"{folder}/demo.dsc": descriptor}
+            entry = {"release_tag": tag, "archive": archive_name, "distribution": "ubuntu",
+                     "scope": "installed-source-pairs", "state": "published",
+                     "public_download_verified_on": "2026-12-05", "manifest_sha256": digest(identities)}
+
+            def fixture(items):
+                with tarfile.open(root / archive_name, "w", format=tarfile.PAX_FORMAT) as archive:
+                    for name, data in items.items():
+                        info = tarfile.TarInfo(name)
+                        info.size = len(data)
+                        info.pax_headers = {"mtime": "1760000000.1"}
+                        archive.addfile(info, io.BytesIO(data))
+                (root / "source-pairs.tsv").write_bytes(identities)
+                (root / "SOURCE-SHA256SUMS").write_text("".join(
+                    f"{digest(data)}  {name}\n" for name, data in sorted(items.items())))
+                (root / "SHA256SUMS").write_text(f"{m.sha(root / archive_name)}  {archive_name}\n")
+                return m.sha(root / "SHA256SUMS")
+
+            pin = fixture(files)
+            plan = m.estimate(entry, root, pin, {})
+            self.assertEqual(plan["source_identities"], 1)
+            self.assertEqual(plan["native_files"], 2)
+            before = {p.name: m.sha(p) for p in root.iterdir()}
+            def apt(scratch, *args):
+                (scratch / "sources.list").write_text("signed test index")
+                return {}
+            expected = {name.rsplit("/", 1)[1]: (len(data), digest(data)) for name, data in files.items()}
+            with tempfile.TemporaryDirectory() as target, patch.object(
+                    m, "apt_environment", side_effect=apt), patch.object(m, "source_files", return_value=expected):
+                out = Path(target) / "prepared"
+                m.stage(entry, root, pin, {}, {wanted}, out)
+                self.assertEqual(set(m.parse_file_manifest((out / "source-files.tsv").read_bytes())), {wanted})
+            self.assertEqual(before, {p.name: m.sha(p) for p in root.iterdir()})
+            # The original checksum format is not a general relaxation.
+            with self.assertRaises(ValueError):
+                m.estimate(entry, root, "0" * 64, {})
+            with self.assertRaises(ValueError):
+                m.member_location({"release_tag": "ubuntu-other"}, f"{folder}/demo.dsc")
+            (root / "SOURCE-SHA256SUMS").write_text(f"{digest(payload)}  {folder}/demo.orig.tar.gz\n")
+            with self.assertRaises(ValueError):
+                m.estimate(entry, root, pin, {})
+            for invalid in ("packages/demo/../demo.dsc", "packages/demo/1:1.0-1/../demo.dsc",
+                            "packages/demo/1:1.0-1/sub/demo.dsc"):
+                with self.assertRaises(ValueError):
+                    m.member_location(entry, invalid)
+            bad = fixture({**files, "packages/demo/1:1.0-1/extra": b"x"})
+            with self.assertRaises(ValueError):
+                m.estimate(entry, root, bad, {})
+
     def test_exact_legacy_estimate_is_read_only_and_rejects_bad_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
