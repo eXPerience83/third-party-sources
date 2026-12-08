@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tarfile
+import shutil
 import tempfile
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 from urllib.error import HTTPError
@@ -178,7 +178,7 @@ def public_asset(url):
         require(res.geturl().startswith("https://"), "Insecure archive redirect")
 
 
-def direct_source_pairs(entry, checked_assets):
+def direct_source_pairs(entry, checked_assets, reusable=None):
     tag = entry["release_tag"]
     require(re.fullmatch(r"ubuntu-files-[0-9a-f]{12}", tag), "Invalid direct release tag")
     raw = read(f"{RELEASES}/{tag}/source-files.tsv")
@@ -190,10 +190,15 @@ def direct_source_pairs(entry, checked_assets):
     for release, digest in sorted(locators - checked_assets):
         public_asset(f"{RELEASES}/{release}/sha256-{digest}")
         checked_assets.add((release, digest))
+    if reusable is not None:
+        for files in records.values():
+            for size, digest, release in files.values():
+                previous = reusable.setdefault(digest, (size, release))
+                require(previous[0] == size, "Conflicting reusable source size")
     return set(records)
 
 
-def catalog_pairs(catalog=None):
+def catalog_pairs(catalog=None, *, reusable=None):
     if catalog is None:
         catalog = json.loads(Path("catalog.json").read_text())
     require(catalog["schema_version"] == 1, "Unsupported catalog")
@@ -206,7 +211,7 @@ def catalog_pairs(catalog=None):
         if entry["state"] != "published" or not entry.get("public_download_verified_on"):
             continue
         if entry["scope"] == "installed-source-files":
-            result.update(direct_source_pairs(entry, checked_assets))
+            result.update(direct_source_pairs(entry, checked_assets, reusable))
             continue
         tag, archive = entry["release_tag"], entry["archive"]
         require(SAFE_FILE.fullmatch(tag) and SAFE_FILE.fullmatch(archive), "Invalid archive identity")
@@ -386,7 +391,8 @@ def prepare(args):
     if not requested:
         print("No missing identities detected")
         return
-    missing = requested - catalog_pairs()
+    reusable = {}
+    missing = requested - catalog_pairs(reusable=reusable)
     if not missing:
         print("All requested source identities already archived")
         return
@@ -396,44 +402,44 @@ def prepare(args):
     out = args.output
     require(not out.exists(), "Output directory already exists")
     out.mkdir()
-    raw = "".join(f"{n}\t{v}\n" for n, v in sorted(missing)).encode()
-    manifest_hash = hashlib.sha256(raw).hexdigest()
-    tag = "ubuntu-" + manifest_hash[:12]
-    archive = f"ubuntu-sources-{manifest_hash[:12]}.tar"
-    (out / "source-pairs.tsv").write_bytes(raw)
+    tag = source_set_tag(missing)
+    rows = []
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        payload = root / "payload"
-        payload.mkdir()
         scratch = root / "index"
         scratch.mkdir()
         total = 0
         env = apt_environment(scratch, args.snapshot, args.pocket, args.component)
         origins = (scratch / "sources.list").read_text().splitlines()
         for n, v in sorted(missing):
-            total += get_source((n, v), payload / f"{n}_{v.replace(':', '_')}", env, MAX_ARCHIVE - total)
-        files = sorted(p for p in payload.rglob("*") if p.is_file())
-        sums = "".join(f"{sha(p)}  {p.relative_to(payload)}\n" for p in files)
-        (out / "SOURCE-SHA256SUMS").write_text(sums)
-        with tarfile.open(out / archive, "w") as tar:
-            for p in files:
-                info = tar.gettarinfo(str(p), arcname=str(p.relative_to(payload)))
-                info.uid = info.gid = info.mtime = 0
-                info.uname = info.gname = ""
-                info.mode = 0o644
-                with p.open("rb") as stream:
-                    tar.addfile(info, stream)
-    require((out / archive).stat().st_size <= MAX_ARCHIVE, "Archive exceeds publication size limit")
-    (out / "SHA256SUMS").write_text("".join(
-        f"{sha(out / name)}  {name}\n" for name in (archive, "source-pairs.tsv", "SOURCE-SHA256SUMS")))
+            payload = root / f"{n}_{v.replace(':', '_')}"
+            total += get_source((n, v), payload, env, MAX_ARCHIVE - total)
+            for path in sorted(payload.iterdir()):
+                size, digest = path.stat().st_size, sha(path)
+                known_size, release = reusable.setdefault(digest, (size, tag))
+                require(known_size == size, "Conflicting reusable source size")
+                if release == tag:
+                    dest = out / f"sha256-{digest}"
+                    if not dest.exists():
+                        shutil.copyfile(path, dest)
+                rows.append(f"{n}\t{v}\t{path.name}\t{size}\t{digest}\t{release}\n")
+    raw = "".join(rows).encode()
+    require(len(raw) <= MAX_METADATA, "Direct source manifest too large")
+    require(set(parse_file_manifest(raw)) == missing, "Missing prepared source identity")
+    (out / "source-files.tsv").write_bytes(raw)
     (out / "plan.json").write_text(json.dumps({
-        "distribution": "ubuntu", "scope": "installed-source-pairs",
-        "manifest": f"manifests/{tag}.tsv", "manifest_sha256": manifest_hash,
-        "release_tag": tag, "archive": archive, "state": "published",
-        "origins": origins,
+        "distribution": "ubuntu", "scope": "installed-source-files",
+        "manifest": f"manifests/{tag}.tsv",
+        "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        "release_tag": tag, "state": "published", "origins": origins,
     }, indent=2) + "\n")
-    print(f"Prepared {tag}: {total} source bytes")
+    new_bytes = sum(p.stat().st_size for p in out.glob("sha256-*"))
+    print(f"Prepared {tag}: {total} source bytes, {new_bytes} new asset bytes")
 
+
+def source_set_tag(identities):
+    raw = "".join(f"{n}\t{v}\n" for n, v in sorted(identities)).encode()
+    return "ubuntu-files-" + hashlib.sha256(raw).hexdigest()[:12]
 
 def command(*argv):
     return subprocess.check_output(argv, text=True, timeout=1800)
@@ -493,27 +499,54 @@ def publish(out):
     require(os.environ.get("GITHUB_REPOSITORY", "").lower() == REPO.lower()
             and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong publication repository/ref")
     plan = json.loads((out / "plan.json").read_text())
-    tag, archive = plan["release_tag"], plan["archive"]
-    manifest_hash = sha(out / "source-pairs.tsv")
-    require(tag == "ubuntu-" + manifest_hash[:12]
-            and archive == f"ubuntu-sources-{manifest_hash[:12]}.tar"
-            and plan["manifest_sha256"] == manifest_hash
+    tag = plan["release_tag"]
+    manifest = out / "source-files.tsv"
+    raw = manifest.read_bytes()
+    require(len(raw) <= MAX_METADATA, "Direct source manifest too large")
+    records = parse_file_manifest(raw)
+    require(tag == source_set_tag(records) and len(records) <= MAX_PAIRS
+            and plan["distribution"] == "ubuntu" and plan["scope"] == "installed-source-files"
+            and plan["state"] == "published" and plan["manifest_sha256"] == sha(manifest)
             and plan["manifest"] == f"manifests/{tag}.tsv", "Invalid prepared release identity")
-    names = (archive, "source-pairs.tsv", "SOURCE-SHA256SUMS", "SHA256SUMS")
+    require(sum(size for files in records.values() for size, _, _ in files.values()) <= MAX_ARCHIVE,
+            "Source batch exceeds publication size limit")
+    locators = {(release, digest): size for files in records.values()
+                for size, digest, release in files.values()}
+    names = ["source-files.tsv"]
+    for (release, digest), size in sorted(locators.items()):
+        if release == tag:
+            name = f"sha256-{digest}"
+            local = out / name
+            require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
+                    and sha(local) == digest, "Prepared source asset differs")
+            names.append(name)
     catalog = json.loads(Path("catalog.json").read_text())
     if any(entry["release_tag"] == tag for entry in catalog["sets"]):
         raise ValueError("Catalog changed since prepare; run again")
-    release_assets(tag, out, names, plan["origins"])
-    # Re-download only this new set without authentication. Catalog admission is last.
+    directions = ["Download each file for the required exact version, saving it under its native name.",
+                  "Verify SHA-256 against source-files.tsv, then use dpkg-source -x on the .dsc."]
+    for (n, v), files in sorted(records.items()):
+        directions.append(f"\n### {n} {v}")
+        for name, (_, digest, release) in sorted(files.items()):
+            directions.append(f"- [{name}]({RELEASES}/{release}/sha256-{digest})")
+    release_assets(tag, out, tuple(names), plan["origins"] + directions)
+    # Verify each distinct public asset once, including reused originals.
     with tempfile.TemporaryDirectory() as tmp:
-        for name in names:
-            local = out / name
-            download(f"{RELEASES}/{tag}/{name}", Path(tmp) / name, local.stat().st_size, sha(local))
+        root = Path(tmp)
+        download(f"{RELEASES}/{tag}/source-files.tsv", root / "source-files.tsv",
+                 manifest.stat().st_size, sha(manifest))
+        for (release, digest), size in sorted(locators.items()):
+            download(f"{RELEASES}/{release}/sha256-{digest}", root / f"{release}-{digest}", size, digest)
+        for wanted, files in records.items():
+            dsc = next(n for n in files if n.endswith(".dsc"))
+            _, digest, release = files[dsc]
+            verify_dsc(wanted, {n: (size, h) for n, (size, h, _) in files.items()},
+                       root / f"{release}-{digest}")
     plan.pop("origins")
     plan["public_download_verified_on"] = datetime.now(timezone.utc).date().isoformat()
-    plan["verification_scope"] = "GitHub Actions anonymous SHA-256 verification of four release assets; signed Ubuntu InRelease, Sources index and .dsc component hashes"
+    plan["verification_scope"] = "GitHub Actions anonymous SHA-256 verification of manifest and all distinct native source assets; signed Ubuntu indexes and .dsc component hashes"
     catalog["sets"].append(plan)
-    Path(plan["manifest"]).write_bytes((out / "source-pairs.tsv").read_bytes())
+    Path(plan["manifest"]).write_bytes(raw)
     Path("catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
     command("git", "config", "user.name", "github-actions[bot]")
     command("git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
