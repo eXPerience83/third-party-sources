@@ -1,9 +1,11 @@
 import hashlib
 import io
+import json
 from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import plan_legacy_migration as m
 
@@ -64,6 +66,37 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(plan["reusable_public_asset_bytes"], len(payload))
             self.assertEqual(plan["planned_new_asset_bytes"], sum(len(data) for name, data in files.items()
                                                                  if name.endswith(".dsc")))
+            self.assertEqual(before, {p.name: m.sha(p) for p in root.iterdir()})
+            selected = {("demo", "1.0-1"), ("demo", "1.0-2")}
+            def apt(scratch, *args):
+                (scratch / "sources.list").write_text("signed test index")
+                return {}
+            def signed(identity, env):
+                prefix = f"{identity[0]}_{identity[1]}/"
+                return {name.removeprefix(prefix): (len(data), digest(data))
+                        for name, data in files.items() if name.startswith(prefix)}
+
+            with tempfile.TemporaryDirectory() as target:
+                out = Path(target) / "prepared"
+                with patch.object(m, "apt_environment", side_effect=apt), patch.object(
+                        m, "source_files", side_effect=signed):
+                    result = m.stage(entry, root, pin, known, selected, out)
+                    records = m.parse_file_manifest((out / "source-files.tsv").read_bytes())
+                    self.assertEqual(set(records), selected)
+                    self.assertEqual(result["planned_new_asset_bytes"], plan["planned_new_asset_bytes"])
+                    self.assertEqual(len(list(out.glob("sha256-*"))), 2)
+                    staged_plan = json.loads((out / "plan.json").read_text())
+                    self.assertEqual(staged_plan["release_tag"], m.source_set_tag(selected))
+                    self.assertEqual(staged_plan["manifest_sha256"], m.sha(out / "source-files.tsv"))
+                    with self.assertRaisesRegex(ValueError, "Output directory already exists"):
+                        m.stage(entry, root, pin, known, selected, out)
+                with patch.object(m, "apt_environment", side_effect=apt), patch.object(
+                        m, "source_files", return_value={}):
+                    with self.assertRaisesRegex(ValueError, "Signed migration source record differs"):
+                        m.stage(entry, root, pin, known, selected, Path(target) / "bad")
+                    self.assertFalse((Path(target) / "bad").exists())
+                with self.assertRaisesRegex(ValueError, "Selected identity not in legacy"):
+                    m.stage(entry, root, pin, known, {("missing", "1")}, Path(target) / "bad")
             self.assertEqual(before, {p.name: m.sha(p) for p in root.iterdir()})
             with self.assertRaisesRegex(ValueError, "checksum manifest pin"):
                 m.estimate(entry, root, "0" * 64, known)

@@ -5,11 +5,14 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import tarfile
+import tempfile
 
 from archive_ubuntu import (
     HASH, MAX_ARCHIVE, MAX_METADATA, MAX_PAIRS, SAFE_FILE, catalog_pairs,
-    checksums, dsc_control, pair, parse_pairs, require, sha,
+    apt_environment, checksums, dsc_control, pair, parse_file_manifest, parse_pairs,
+    require, sha, source_files, source_set_tag,
 )
 
 
@@ -131,20 +134,110 @@ def estimate(entry, directory, checksum_digest, reusable):
     }
 
 
+def stage(entry, directory, checksum_digest, reusable, selected, output, *,
+          snapshot="", pocket="", component=""):
+    """Build a local direct-format plan after exact signed-index reauthentication."""
+    require(0 < len(selected) <= MAX_PAIRS, "Select a bounded migration batch")
+    require(not output.exists() and not output.is_symlink(), "Output directory already exists")
+    require(output.parent.is_dir(), "Output parent must exist")
+    plan = estimate(entry, directory, checksum_digest, reusable)
+    rows = {(row["package"], row["version"]): row["files"] for row in plan["identities"]}
+    require(selected <= rows.keys(), "Selected identity not in legacy archive")
+    total = sum(f["size"] for identity in selected for f in rows[identity])
+    require(total <= MAX_ARCHIVE, "Migration batch exceeds byte limit")
+    tag = source_set_tag(selected)
+    # Authenticate every selected native file before creating any staging output.
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        env = apt_environment(scratch, snapshot, pocket, component)
+        origins = (scratch / "sources.list").read_text().splitlines()
+        for identity in sorted(selected):
+            expected = {f["name"]: (f["size"], f["sha256"]) for f in rows[identity]}
+            require(source_files(identity, env) == expected, "Signed migration source record differs")
+
+    # Stage into a new temporary directory on the destination filesystem. Only
+    # digest-named regular files are ever written, never tar member paths.
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        staged = Path(tmp) / "prepared"
+        staged.mkdir()
+        needed = {}
+        manifest_rows = []
+        for n, v in sorted(selected):
+            folder = f"{n}_{v.replace(':', '_')}"
+            for f in rows[(n, v)]:
+                name, size, digest = f["name"], f["size"], f["sha256"]
+                release = f["reuse_release"] or tag
+                manifest_rows.append(f"{n}\t{v}\t{name}\t{size}\t{digest}\t{release}\n")
+                if release == tag:
+                    needed.setdefault(digest, (f"{folder}/{name}", size))
+        raw = "".join(manifest_rows).encode()
+        require(len(raw) <= MAX_METADATA and set(parse_file_manifest(raw)) == selected,
+                "Invalid migration direct manifest")
+        by_member = {member: (digest, size) for digest, (member, size) in needed.items()}
+        written = set()
+        with tarfile.open(directory / entry["archive"], "r:") as archive:
+            for member in archive:
+                if member.name not in by_member:
+                    continue
+                digest, size = by_member[member.name]
+                require(digest not in written and member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                        and not member.issparse() and member.size == size, "Migration member changed")
+                dest = staged / f"sha256-{digest}"
+                with archive.extractfile(member) as src, dest.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+                require(dest.stat().st_size == size and sha(dest) == digest,
+                        "Migration staged file differs")
+                written.add(digest)
+        require(written == set(needed), "Missing staged migration file")
+        (staged / "source-files.tsv").write_bytes(raw)
+        # Keep the normal publisher contract; source records were reauthenticated.
+        # This command has no writer/token path. Publication is a separate decision.
+        (staged / "plan.json").write_text(json.dumps({
+            "distribution": "ubuntu", "scope": "installed-source-files",
+            "manifest": f"manifests/{tag}.tsv",
+            "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+            "release_tag": tag, "state": "published",
+            "origins": [*origins, f"Reauthenticated legacy source set: {entry['release_tag']}",
+                        f"Verified historical SHA256SUMS: {checksum_digest}"],
+        }, indent=2) + "\n")
+        require(not output.exists() and not output.is_symlink(), "Output directory appeared")
+        staged.rename(output)
+    return {"mode": "local-stage-only", "release_tag": tag, "source_identities": len(selected),
+            "native_payload_bytes": total,
+            "planned_new_asset_bytes": sum(size for _, size in needed.values())}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
     parser.add_argument("directory", type=Path)
     parser.add_argument("--checksum-manifest-sha256", required=True,
                         help="Independent previously recorded SHA-256 of SHA256SUMS")
+    parser.add_argument("--stage-output", type=Path)
+    parser.add_argument("--identity", nargs=2, action="append", default=[], metavar=("PACKAGE", "VERSION"))
+    parser.add_argument("--snapshot", default="")
+    parser.add_argument("--pocket", default="")
+    parser.add_argument("--component", default="")
     args = parser.parse_args()
+    require(bool(args.stage_output) == bool(args.identity), "Staging requires explicit output and identities")
     catalog = json.loads(Path("catalog.json").read_text())
     matches = [entry for entry in catalog["sets"] if entry["release_tag"] == args.tag]
     require(len(matches) == 1, "Unknown or ambiguous legacy catalog entry")
     reusable = {}
     catalog_pairs(catalog, reusable=reusable)
-    print(json.dumps(estimate(matches[0], args.directory, args.checksum_manifest_sha256, reusable),
-                     indent=2))
+    if args.stage_output:
+        selected = {pair(*identity) for identity in args.identity}
+        require(len(selected) == len(args.identity), "Duplicate migration identity")
+        tag = source_set_tag(selected)
+        require(not any(entry["release_tag"] == tag for entry in catalog["sets"]),
+                "Direct migration release already cataloged")
+        result = stage(matches[0], args.directory, args.checksum_manifest_sha256, reusable,
+                       selected, args.stage_output, snapshot=args.snapshot,
+                       pocket=args.pocket, component=args.component)
+    else:
+        require(not (args.snapshot or args.pocket or args.component), "Acquisition options require staging")
+        result = estimate(matches[0], args.directory, args.checksum_manifest_sha256, reusable)
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
