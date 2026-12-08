@@ -4,7 +4,6 @@ import os
 from urllib.request import Request
 from pathlib import Path
 import tempfile
-import tarfile
 import unittest
 from unittest.mock import patch
 import archive_ubuntu as a
@@ -68,7 +67,7 @@ class ArchiveTests(unittest.TestCase):
                 legacy, direct, {**direct, "state": "staged"}]}),
                 {("demo", "1.0-1"), ("demo", "1.0-2")})
             head.assert_called_once_with(f"{a.RELEASES}/old/sources.tar")
-            files.assert_called_once_with(direct, set())
+            files.assert_called_once_with(direct, set(), None)
 
     def test_gate_log(self):
         log = (
@@ -147,8 +146,7 @@ class ArchiveTests(unittest.TestCase):
             root = Path(tmp)
             with patch.object(a, "source_files", return_value=files), patch.object(
                     a.subprocess, "run", side_effect=download) as run:
-                self.assertEqual(a.get_source(wanted, root / "ok", {}, 1000),
-                                 len(dsc) + len(payload))
+                self.assertEqual(a.get_source(wanted, root / "ok", {}, 1000), files)
                 self.assertIn("linux=7.0.0-48.48", run.call_args.args[0])
                 with self.assertRaisesRegex(ValueError, "Source set too large"):
                     a.get_source(wanted, root / "oversize", {}, 1)
@@ -215,8 +213,11 @@ class ArchiveTests(unittest.TestCase):
                     a.release_assets(tag, out, (local.name,), [])
                 call.assert_not_called()
 
-    def test_prepare_batch_updates_once_and_preserves_archive_contract(self):
-        identities = {("expat", "2.7.4-1"), ("linux", "7.0.0-48.48")}
+    def test_prepare_batch_updates_once_and_reuses_original(self):
+        identities = {("demo", "1.0-1"), ("demo", "1.0-2")}
+        original = b"original source"
+        digest = hashlib.sha256(original).hexdigest()
+        old = "ubuntu-files-" + "a" * 12
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "prepared"
             args = a.argparse.Namespace(package="", version="", snapshot="", pocket="",
@@ -227,30 +228,108 @@ class ArchiveTests(unittest.TestCase):
                 return {"APT_CONFIG": str(scratch / "apt.conf")}
             def get_source(wanted, output, env, remaining):
                 output.mkdir()
-                data = "\t".join(wanted).encode()
-                (output / "source.dsc").write_bytes(data)
-                return len(data)
-            with patch.object(a, "catalog_pairs", return_value=set()), patch.object(
+                dsc = (f"Source: {wanted[0]}\nVersion: {wanted[1]}\nChecksums-Sha256:\n"
+                       f" {digest} {len(original)} demo_1.0.orig.tar.gz\n").encode()
+                (output / "demo_1.0.orig.tar.gz").write_bytes(original)
+                (output / f"demo_{wanted[1]}.dsc").write_bytes(dsc)
+                return {"demo_1.0.orig.tar.gz": (len(original), digest),
+                        f"demo_{wanted[1]}.dsc": (len(dsc), hashlib.sha256(dsc).hexdigest())}
+            def catalog(*args, reusable=None):
+                reusable[digest] = (len(original), old)
+                return set()
+            with patch.object(a, "catalog_pairs", side_effect=catalog), patch.object(
                     a, "apt_environment", side_effect=apt_environment) as apt, patch.object(
-                    a, "get_source", side_effect=get_source) as get:
+                    a, "get_source", side_effect=get_source) as get, patch.object(
+                    a, "sha", side_effect=AssertionError("Already verified source was rehashed")):
                 a.prepare(args)
                 apt.assert_called_once()
                 self.assertEqual(get.call_count, 2)
                 self.assertEqual(get.call_args_list[0].args[2], get.call_args_list[1].args[2])
                 self.assertLess(get.call_args_list[1].args[3], get.call_args_list[0].args[3])
-            self.assertEqual(a.parse_pairs((out / "source-pairs.tsv").read_bytes()), identities)
+            records = a.parse_file_manifest((out / "source-files.tsv").read_bytes())
+            self.assertEqual(set(records), identities)
+            self.assertTrue(all(files["demo_1.0.orig.tar.gz"] == (len(original), digest, old)
+                                for files in records.values()))
+            self.assertFalse((out / f"sha256-{digest}").exists())
+            self.assertEqual(len(list(out.glob("sha256-*"))), 2)
             plan = json.loads((out / "plan.json").read_text())
-            self.assertEqual(plan["manifest_sha256"], a.sha(out / "source-pairs.tsv"))
-            with tarfile.open(out / plan["archive"], "r") as tar:
-                self.assertEqual(set(tar.getnames()), {
-                    "expat_2.7.4-1/source.dsc", "linux_7.0.0-48.48/source.dsc"})
-                sums = (out / "SOURCE-SHA256SUMS").read_text().splitlines()
-                self.assertEqual(set(sums), {
-                    hashlib.sha256(tar.extractfile(name).read()).hexdigest() + "  " + name
-                    for name in tar.getnames()})
-            for line in (out / "SHA256SUMS").read_text().splitlines():
-                digest, name = line.split(maxsplit=1)
-                self.assertEqual(digest, a.sha(out / name))
+            self.assertEqual(plan["manifest_sha256"], a.sha(out / "source-files.tsv"))
+            self.assertEqual(plan["release_tag"], a.source_set_tag(identities))
+            self.assertEqual(plan["scope"], "installed-source-files")
+
+    def test_publish_requires_exact_anonymous_files_and_dsc_closure(self):
+        wanted = ("demo", "1.0-2")
+        tag = a.source_set_tag({wanted})
+        old = "ubuntu-files-" + "a" * 12
+        orig = b"original"
+        h = hashlib.sha256(orig).hexdigest()
+        dsc = (f"Source: demo\nVersion: 1.0-2\nChecksums-Sha256:\n {h} {len(orig)} demo.orig.tar.gz\n").encode()
+        d = hashlib.sha256(dsc).hexdigest()
+        raw = (f"demo\t1.0-2\tdemo.dsc\t{len(dsc)}\t{d}\t{tag}\n"
+               f"demo\t1.0-2\tdemo.orig.tar.gz\t{len(orig)}\t{h}\t{old}\n").encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "prepared"
+            out.mkdir()
+            (root / "manifests").mkdir()
+            (root / "catalog.json").write_text('{"schema_version":1,"sets":[]}')
+            (out / "source-files.tsv").write_bytes(raw)
+            (out / f"sha256-{d}").write_bytes(dsc)
+            (out / "plan.json").write_text(json.dumps({
+                "distribution": "ubuntu", "scope": "installed-source-files", "state": "published",
+                "manifest": f"manifests/{tag}.tsv", "release_tag": tag,
+                "manifest_sha256": hashlib.sha256(raw).hexdigest(), "origins": []}))
+            def download(url, dest, size, digest):
+                data = {"source-files.tsv": raw, f"sha256-{d}": dsc, f"sha256-{h}": orig}[url.rsplit("/", 1)[1]]
+                self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (size, digest))
+                dest.write_bytes(data)
+            cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main"}):
+                    with patch.object(a, "release_assets") as release, patch.object(
+                            a, "download", side_effect=OSError("public file missing")), patch.object(a, "command") as cmd:
+                        with self.assertRaises(OSError):
+                            a.publish(out)
+                        cmd.assert_not_called()
+                        self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"], [])
+                    # Correct public bytes alone do not prove the .dsc component closure.
+                    bad_raw = raw.replace(b"demo.orig.tar.gz", b"wrong.orig.tar.gz")
+                    manifest = out / "source-files.tsv"
+                    plan_path = out / "plan.json"
+                    saved_plan = plan_path.read_text()
+                    bad_plan = json.loads(saved_plan)
+                    bad_plan["manifest_sha256"] = hashlib.sha256(bad_raw).hexdigest()
+                    manifest.write_bytes(bad_raw)
+                    plan_path.write_text(json.dumps(bad_plan))
+
+                    def download_bad_manifest(url, dest, size, digest):
+                        if url.endswith("/source-files.tsv"):
+                            self.assertEqual((len(bad_raw), hashlib.sha256(bad_raw).hexdigest()),
+                                             (size, digest))
+                            dest.write_bytes(bad_raw)
+                        else:
+                            download(url, dest, size, digest)
+
+                    with patch.object(a, "release_assets"), patch.object(
+                            a, "download", side_effect=download_bad_manifest), patch.object(a, "command") as cmd:
+                        with self.assertRaisesRegex(ValueError, "component hashes differ"):
+                            a.publish(out)
+                        cmd.assert_not_called()
+                        self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"], [])
+                        self.assertFalse((root / f"manifests/{tag}.tsv").exists())
+                    manifest.write_bytes(raw)
+                    plan_path.write_text(saved_plan)
+                    with patch.object(a, "release_assets") as release, patch.object(
+                            a, "download", side_effect=download) as fetch, patch.object(a, "command"):
+                        a.publish(out)
+                        self.assertEqual(set(release.call_args.args[2]), {"source-files.tsv", f"sha256-{d}"})
+                        self.assertEqual(fetch.call_count, 3)
+                        self.assertIn(f"{a.RELEASES}/{old}/sha256-{h}", [c.args[0] for c in fetch.call_args_list])
+                        self.assertEqual((root / f"manifests/{tag}.tsv").read_bytes(), raw)
+                        self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"][0]["release_tag"], tag)
+            finally:
+                os.chdir(cwd)
 
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
