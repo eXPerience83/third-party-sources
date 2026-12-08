@@ -131,6 +131,18 @@ class ArchiveTests(unittest.TestCase):
                     a.discovery_catalog_pairs(wanted, root)
                 read.assert_not_called()
 
+    def test_retention_audit_requires_public_catalog_coverage(self):
+        with patch("sys.argv", ["archive_ubuntu.py", "audit-catalog"]), patch.object(
+                a, "catalog_pairs", return_value={("demo", "1")}) as compare:
+            a.main()
+            compare.assert_called_once_with()
+        for result in (set(), OSError("historical asset missing")):
+            with self.subTest(result=result), patch("sys.argv", ["archive_ubuntu.py", "audit-catalog"]), patch.object(
+                    a, "catalog_pairs", side_effect=result if isinstance(result, OSError) else None,
+                    return_value=result):
+                with self.assertRaises((ValueError, OSError)):
+                    a.main()
+
     def test_gate_log(self):
         log = (
             "2026-12-07T05:56:17Z #49 0.922 ERROR: Ubuntu archive identity comparison: unmatched (209/210 matched); public image export blocked\n"

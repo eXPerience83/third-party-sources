@@ -605,7 +605,7 @@ def publish(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "publish", "probe", "probe-source"))
+    parser.add_argument("mode", choices=("prepare", "publish", "probe", "probe-source", "audit-catalog"))
     parser.add_argument("--package", default="")
     parser.add_argument("--version", default="")
     parser.add_argument("--pairs-json", default="")
@@ -622,6 +622,10 @@ def main():
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 stream.write("pairs=" + json.dumps(found, separators=(",", ":")) + "\n")
+    elif args.mode == "audit-catalog":
+        available = catalog_pairs()
+        require(available, "No verified published Ubuntu source identities")
+        print(f"Historical public source availability: {len(available)} exact Ubuntu identities")
     elif args.mode == "probe-source":
         wanted = pair(args.package, args.version)
         require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")

@@ -1,0 +1,18 @@
+# Legacy source archive migration — deferred, non-destructive
+
+Owner direction (2026-12-08): make future migration possible without delaying product development. This runbook is a design/acceptance contract, not an implemented migration tool or permission to delete or replace releases. Applies initially to existing Ubuntu `installed-source-pairs` sets. Debian/other providers use their own verified provenance.
+
+## Preconditions
+- Inventory every published legacy catalog entry and the exact binary-digest/source mappings and public links that depend on it. Check the original retention obligations; keep the old public entry and all four release assets, including both checksum manifests.
+- Download one legacy set anonymously into a bounded temporary workspace. Confirm the original recorded release digest/size evidence where available, verify `SHA256SUMS`, the catalog-bound `source-pairs.tsv`, and every path in `SOURCE-SHA256SUMS`. Missing/inconsistent evidence stops conversion; do not make a new checksum file stand in for old evidence.
+- Inspect tar members before any extraction. Accept only expected regular files (known package/version directory, native filename, no traversal, links or duplicate paths); bound total bytes and member count. Derive exact identity from the .dsc Source/Version, confirm all identities are exactly the catalog set, verify the closure and native names/checksums. Compare with authenticated exact upstream source metadata or preserved acquisition evidence; no substitute latest version.
+- Compute per-file size/SHA-256 and match only verified existing direct assets with equal digest and size. Print planned new bytes, reused bytes, existing bytes retained, asset counts, reference changes and expected storage cost. Dry run creates no release, tag or catalog entry.
+
+## Controlled conversion
+1. Implement a small reviewed adapter that stages the existing direct-format plan and reuses the established publisher rather than building a second publishing system. Do not bypass identity, hash or .dsc checks. Include provider/build scope in evidence; do not conflate package names across distributions.
+2. Prove with a synthetic tar, then a small real historical set in dry-run mode; exercise missing, wrong hash, wrong identity, unsafe member, interrupted transfer, duplicate locator and repeatability.
+3. Only after owner approval, publish a direct-format alias/set using the normal main-only publisher; verify anonymous manifest and every distinct public asset byte and complete .dsc closure before catalog admission. Preserve original catalog entries and links. Confirm all current and historical identities remain accessible and each consumer can read both formats.
+4. Re-run the historical audit and compare actual storage/network/maintenance cost. The first conversion can increase total storage because old releases remain. It is not a storage saving until reuse justifies it.
+5. Any future retirement of a legacy asset needs a separate explicit decision: prove applicable retention/access, all old references and recipient directions, provide durable equivalent access, and establish recovery from verified retained bytes. No automatic deletion, overwrite or destructive migration. Before retirement, roll back by continuing to use the unchanged legacy catalog and assets.
+
+Owning tracker: [Remote Dev #455](https://github.com/eXPerience83/remote-dev-containers/issues/455). Ongoing archive maintenance: #2.
