@@ -367,7 +367,8 @@ def apt_environment(scratch, snapshot, pocket, component, *, distribution="ubunt
 
 def source_files(wanted, env, *, distribution="ubuntu"):
     require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
-    pool = "main" if distribution == "debian" else "main|universe"
+    # Debian security uses pool/updates/main, unlike the regular archive.
+    pool = "(?:updates/)?main" if distribution == "debian" else "main|universe"
     raw = subprocess.check_output(["apt-cache", "--only-source", "showsrc", wanted[0]],
                                   env=env, text=True, timeout=60)
     records = [control(block) for block in raw.strip().split("\n\n") if block.strip()]

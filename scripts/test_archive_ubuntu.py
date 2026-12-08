@@ -243,9 +243,17 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     a.source_files(("linux", "7.0.0-48.48"), {})
 
-        with patch.object(a.subprocess, "check_output", return_value=record.replace("pool/main/", "pool/universe/")):
+        security = record.replace("pool/main/", "pool/updates/main/")
+        with patch.object(a.subprocess, "check_output", return_value=security):
+            self.assertEqual(a.source_files(("linux", "7.0.0-48.48"), {}, distribution="debian"),
+                             {"linux.dsc": (6, digest)})
             with self.assertRaisesRegex(ValueError, "Unsafe source directory"):
-                a.source_files(("linux", "7.0.0-48.48"), {}, distribution="debian")
+                a.source_files(("linux", "7.0.0-48.48"), {}, distribution="ubuntu")
+        for directory in ("pool/universe/", "pool/updates/non-free/", "pool/updates/main/../",
+                          "pool/updates/updates/main/", "https://outside.example/pool/main/"):
+            with patch.object(a.subprocess, "check_output", return_value=record.replace("pool/main/", directory)):
+                with self.assertRaisesRegex(ValueError, "Unsafe source directory"):
+                    a.source_files(("linux", "7.0.0-48.48"), {}, distribution="debian")
 
     def test_public_download_streams_and_rejects_bad_bytes(self):
         class Response(io.BytesIO):
