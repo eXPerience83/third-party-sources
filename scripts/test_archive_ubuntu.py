@@ -69,6 +69,67 @@ class ArchiveTests(unittest.TestCase):
             head.assert_called_once_with(f"{a.RELEASES}/old/sources.tar")
             files.assert_called_once_with(direct, set(), None)
 
+    def test_discovery_prefilters_local_manifests_but_requires_public_evidence(self):
+        old = "ubuntu-" + "a" * 12
+        other = "ubuntu-" + "b" * 12
+        direct = "ubuntu-files-" + "c" * 12
+        staged = "ubuntu-" + "d" * 12
+        wanted = {("demo", "1.0-1"), ("demo", "1.0-2"), ("missing", "2")}
+        manifests = {
+            old: b"demo\t1.0-1\n",
+            other: b"unrelated\t1\n",
+            direct: (f"demo\t1.0-2\tdemo.dsc\t20\t{'1' * 64}\t{direct}\n"
+                     f"demo\t1.0-2\tdemo.tar.gz\t100\t{'2' * 64}\t{direct}\n").encode(),
+        }
+        def entry(tag, raw, scope="installed-source-pairs", state="published"):
+            return {"distribution": "ubuntu", "scope": scope, "state": state,
+                    "release_tag": tag, "archive": "sources.tar",
+                    "manifest": f"manifests/{tag}.tsv",
+                    "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                    "public_download_verified_on": "2026-12-08"}
+
+        catalog = {"schema_version": 1, "sets": [
+            entry(old, manifests[old]), entry(other, manifests[other]),
+            entry(direct, manifests[direct], "installed-source-files"),
+            entry(staged, b"missing\t2\n", state="staged")]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "manifests").mkdir()
+            (root / "catalog.json").write_text(json.dumps(catalog))
+            for tag, raw in manifests.items():
+                (root / f"manifests/{tag}.tsv").write_bytes(raw)
+            urls = {f"{a.RELEASES}/{old}/source-pairs.tsv": manifests[old],
+                    f"{a.RELEASES}/{direct}/source-files.tsv": manifests[direct]}
+            with patch.object(a, "read", side_effect=urls.__getitem__) as read, patch.object(
+                    a, "public_asset") as head:
+                self.assertEqual(a.discovery_catalog_pairs(wanted, root),
+                                 {("demo", "1.0-1"), ("demo", "1.0-2")})
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual(head.call_count, 3)
+                self.assertNotIn(f"{a.RELEASES}/{other}/sources.tar",
+                                 [call.args[0] for call in head.call_args_list])
+                read.reset_mock()
+                head.reset_mock()
+                self.assertEqual(a.discovery_catalog_pairs({("missing", "2")}, root), set())
+                read.assert_not_called()
+                head.assert_not_called()
+
+            with patch.object(a, "read", side_effect=urls.__getitem__), patch.object(
+                    a, "public_asset", side_effect=OSError("public asset unavailable")):
+                with self.assertRaises(OSError):
+                    a.discovery_catalog_pairs(wanted, root)
+            with patch.object(a, "read", return_value=b"wrong"), patch.object(a, "public_asset") as head:
+                with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                    a.discovery_catalog_pairs(wanted, root)
+                head.assert_not_called()
+
+            # Invalid local metadata must not silently exclude a possible source set.
+            (root / f"manifests/{other}.tsv").write_bytes(b"tampered")
+            with patch.object(a, "read") as read:
+                with self.assertRaisesRegex(ValueError, "Local manifest mismatch"):
+                    a.discovery_catalog_pairs(wanted, root)
+                read.assert_not_called()
+
     def test_gate_log(self):
         log = (
             "2026-12-07T05:56:17Z #49 0.922 ERROR: Ubuntu archive identity comparison: unmatched (209/210 matched); public image export blocked\n"
