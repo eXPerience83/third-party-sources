@@ -36,6 +36,7 @@ on:
         default: false
   schedule:
     - cron: "13,43 * * * *"
+    - cron: "17 3 * * 1" # Weekly historical availability; read-only.
 
 permissions: {}
 
@@ -53,16 +54,19 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Audit historical public source availability
+        if: github.event_name == 'push' || (github.event_name == 'schedule' && github.event.schedule == '17 3 * * 1')
+        run: python3 scripts/archive_ubuntu.py audit-catalog
       - name: Discover missing identities (read-only token)
         id: discovery
-        if: github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package == '' && inputs.version == '')
+        if: (github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package == '' && inputs.version == '')
         env:
           DISCOVERY_TOKEN: ${{ github.token }}
         run: python3 scripts/archive_ubuntu.py probe
 
   archive:
     needs: test
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400')) && needs.test.outputs.pairs != '[]'
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400')) && needs.test.outputs.pairs != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
