@@ -33,6 +33,8 @@ class NativeReuseAcceptance(unittest.TestCase):
             log = []
 
             def capture(*args, **kwargs):
+                if args[0][0] != "prlimit" or "source" not in args[0]:
+                    return actual_run(*args, **kwargs)
                 result = actual_run(*args, **kwargs, capture_output=True, text=True)
                 log.append(result.stdout)
                 print(result.stdout, flush=True)
