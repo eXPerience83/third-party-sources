@@ -4,6 +4,7 @@ import os
 from urllib.request import Request
 from pathlib import Path
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 import archive_ubuntu as a
@@ -160,6 +161,43 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     a.release_assets(tag, out, (local.name,), [])
                 call.assert_not_called()
+
+    def test_prepare_batch_updates_once_and_preserves_archive_contract(self):
+        identities = {("expat", "2.7.4-1"), ("linux", "7.0.0-48.48")}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "prepared"
+            args = a.argparse.Namespace(package="", version="", snapshot="", pocket="",
+                                        component="", pairs_json=json.dumps(sorted(identities)),
+                                        dry_run=False, output=out)
+            def apt_environment(scratch, *args):
+                (scratch / "sources.list").write_text("deb-src https://archive.ubuntu.com/ubuntu resolute main\n")
+                return {"APT_CONFIG": str(scratch / "apt.conf")}
+            def get_source(wanted, output, env, remaining):
+                output.mkdir()
+                data = "\t".join(wanted).encode()
+                (output / "source.dsc").write_bytes(data)
+                return len(data)
+            with patch.object(a, "catalog_pairs", return_value=set()), patch.object(
+                    a, "apt_environment", side_effect=apt_environment) as apt, patch.object(
+                    a, "get_source", side_effect=get_source) as get:
+                a.prepare(args)
+                apt.assert_called_once()
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual(get.call_args_list[0].args[2], get.call_args_list[1].args[2])
+                self.assertLess(get.call_args_list[1].args[3], get.call_args_list[0].args[3])
+            self.assertEqual(a.parse_pairs((out / "source-pairs.tsv").read_bytes()), identities)
+            plan = json.loads((out / "plan.json").read_text())
+            self.assertEqual(plan["manifest_sha256"], a.sha(out / "source-pairs.tsv"))
+            with tarfile.open(out / plan["archive"], "r") as tar:
+                self.assertEqual(set(tar.getnames()), {
+                    "expat_2.7.4-1/source.dsc", "linux_7.0.0-48.48/source.dsc"})
+                sums = (out / "SOURCE-SHA256SUMS").read_text().splitlines()
+                self.assertEqual(set(sums), {
+                    hashlib.sha256(tar.extractfile(name).read()).hexdigest() + "  " + name
+                    for name in tar.getnames()})
+            for line in (out / "SHA256SUMS").read_text().splitlines():
+                digest, name = line.split(maxsplit=1)
+                self.assertEqual(digest, a.sha(out / name))
 
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
