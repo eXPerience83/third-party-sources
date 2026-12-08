@@ -35,6 +35,30 @@ def sum_records(raw):
     return result
 
 
+# The original operator-created archive predates the automated writer.
+ORIGINAL_TAG = "ubuntu-2406eb4b31c6"
+
+
+def legacy_folder(entry, identity):
+    name, version = pair(*identity)
+    if entry["release_tag"] == ORIGINAL_TAG:
+        return f"packages/{name}/{version}"
+    return f"{name}_{version.replace(':', '_')}"
+
+
+def member_location(entry, path):
+    folder, sep, name = path.rpartition("/")
+    require(sep and SAFE_FILE.fullmatch(name), "Unexpected, unsafe or duplicate tar member")
+    if entry["release_tag"] == ORIGINAL_TAG:
+        parts = folder.split("/")
+        require(len(parts) == 3 and parts[0] == "packages",
+                "Unexpected, unsafe or duplicate tar member")
+        pair(parts[1], parts[2])
+    else:
+        require(SAFE_FILE.fullmatch(folder), "Unexpected, unsafe or duplicate tar member")
+    return folder, name
+
+
 def estimate(entry, directory, checksum_digest, reusable):
     """No extraction, no writes. The caller supplies an independent historical pin."""
     tag = entry["release_tag"]
@@ -47,13 +71,19 @@ def estimate(entry, directory, checksum_digest, reusable):
     require(HASH.fullmatch(checksum_digest) and hashlib.sha256(sums_raw).hexdigest() == checksum_digest,
             "Historical checksum manifest pin differs")
     sums = sum_records(sums_raw)
-    require(set(sums) == {archive_name, "source-pairs.tsv", "SOURCE-SHA256SUMS"},
-            "Unexpected legacy release assets")
+    original = tag == ORIGINAL_TAG
+    expected_sums = {archive_name} if original else {archive_name, "source-pairs.tsv", "SOURCE-SHA256SUMS"}
+    require(set(sums) == expected_sums, "Unexpected legacy release assets")
     raw_pairs = metadata(directory / "source-pairs.tsv")
     raw_files = metadata(directory / "SOURCE-SHA256SUMS")
-    require(hashlib.sha256(raw_pairs).hexdigest() == sums["source-pairs.tsv"] == entry["manifest_sha256"]
-            and hashlib.sha256(raw_files).hexdigest() == sums["SOURCE-SHA256SUMS"],
+    require(hashlib.sha256(raw_pairs).hexdigest() == entry["manifest_sha256"],
             "Legacy metadata hash mismatch")
+    if not original:
+        require(hashlib.sha256(raw_pairs).hexdigest() == sums["source-pairs.tsv"]
+                and hashlib.sha256(raw_files).hexdigest() == sums["SOURCE-SHA256SUMS"],
+                "Legacy metadata hash mismatch")
+    # The original per-file list is not separately pinned. Every listed byte
+    # and member must match the independently pinned complete tar below.
     identities = parse_pairs(raw_pairs)
     file_sums = sum_records(raw_files)
     require(len(file_sums) <= 8192, "Too many legacy source files")
@@ -68,9 +98,8 @@ def estimate(entry, directory, checksum_digest, reusable):
     total = 0
     with tarfile.open(archive, "r:") as source:
         for member in source:
-            folder, sep, name = member.name.partition("/")
-            require(sep and SAFE_FILE.fullmatch(folder) and SAFE_FILE.fullmatch(name)
-                    and member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()
+            folder, name = member_location(entry, member.name)
+            require(member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()
                     and member.name in file_sums and member.name not in seen,
                     "Unexpected, unsafe or duplicate tar member")
             total += member.size
@@ -96,7 +125,7 @@ def estimate(entry, directory, checksum_digest, reusable):
     for folder, files in groups.items():
         name, fields = descriptors[folder]
         identity = pair(fields["Source"], fields["Version"])
-        require(folder == f"{identity[0]}_{identity[1].replace(':', '_')}"
+        require(folder == legacy_folder(entry, identity)
                 and identity not in records and identity in identities, "Wrong legacy source identity")
         require(checksums(fields["Checksums-Sha256"]) ==
                 {n: v for n, v in files.items() if n != name}, "Legacy .dsc component hashes differ")
@@ -163,7 +192,7 @@ def stage(entry, directory, checksum_digest, reusable, selected, output, *,
         needed = {}
         manifest_rows = []
         for n, v in sorted(selected):
-            folder = f"{n}_{v.replace(':', '_')}"
+            folder = legacy_folder(entry, (n, v))
             for f in rows[(n, v)]:
                 name, size, digest = f["name"], f["size"], f["sha256"]
                 release = f["reuse_release"] or tag
