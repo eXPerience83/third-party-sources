@@ -293,6 +293,33 @@ class ArchiveTests(unittest.TestCase):
                             a.publish(out)
                         cmd.assert_not_called()
                         self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"], [])
+                    # Correct public bytes alone do not prove the .dsc component closure.
+                    bad_raw = raw.replace(b"demo.orig.tar.gz", b"wrong.orig.tar.gz")
+                    manifest = out / "source-files.tsv"
+                    plan_path = out / "plan.json"
+                    saved_plan = plan_path.read_text()
+                    bad_plan = json.loads(saved_plan)
+                    bad_plan["manifest_sha256"] = hashlib.sha256(bad_raw).hexdigest()
+                    manifest.write_bytes(bad_raw)
+                    plan_path.write_text(json.dumps(bad_plan))
+
+                    def download_bad_manifest(url, dest, size, digest):
+                        if url.endswith("/source-files.tsv"):
+                            self.assertEqual((len(bad_raw), hashlib.sha256(bad_raw).hexdigest()),
+                                             (size, digest))
+                            dest.write_bytes(bad_raw)
+                        else:
+                            download(url, dest, size, digest)
+
+                    with patch.object(a, "release_assets"), patch.object(
+                            a, "download", side_effect=download_bad_manifest), patch.object(a, "command") as cmd:
+                        with self.assertRaisesRegex(ValueError, "component hashes differ"):
+                            a.publish(out)
+                        cmd.assert_not_called()
+                        self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"], [])
+                        self.assertFalse((root / f"manifests/{tag}.tsv").exists())
+                    manifest.write_bytes(raw)
+                    plan_path.write_text(saved_plan)
                     with patch.object(a, "release_assets") as release, patch.object(
                             a, "download", side_effect=download) as fetch, patch.object(a, "command"):
                         a.publish(out)
