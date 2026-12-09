@@ -3,10 +3,12 @@ import io
 import json
 import os
 from urllib.request import Request
+from urllib.error import HTTPError, URLError
+from email.message import Message
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 import archive_ubuntu as a
 
 
@@ -374,6 +376,112 @@ class ArchiveTests(unittest.TestCase):
         req = Request("https://api.github.com/test", headers={"Authorization": "Bearer synthetic"})
         redirect = a.StripAuthorization().redirect_request(req, None, 302, "Found", {}, "https://blob.example/test")
         self.assertIsNone(redirect.get_header("Authorization"))
+        with self.assertRaises(ValueError):
+            a.StripAuthorization().redirect_request(req, None, 302, "Found", {}, "http://blob.example/test")
+
+    def test_api_uses_token_and_keeps_public_reads_unauthenticated(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = a.API + "/branches/main"
+        response.read.return_value = b'{"commit": {"sha": "abc"}}'
+        with patch.object(a, "build_opener") as build, patch.object(a, "urlopen") as public:
+            build.return_value.open.return_value = response
+            self.assertEqual(a.api("branches/main", "synthetic"), {"commit": {"sha": "abc"}})
+            req = build.return_value.open.call_args.args[0]
+            self.assertEqual(req.get_header("Authorization"), "Bearer synthetic")
+            self.assertEqual(req.full_url, a.API + "/branches/main")
+            public.assert_not_called()
+            a.api("branches/main")
+            self.assertIsNone(build.return_value.open.call_args.args[0].get_header("Authorization"))
+            with self.assertRaises(ValueError):
+                a.github_read("https://outside.example", 100, "synthetic")
+
+    @staticmethod
+    def api_error(status, message="", headers=None):
+        metadata = Message()
+        for key, value in (headers or {}).items():
+            metadata[key] = value
+        return HTTPError(a.API + "/branches/main", status, message, metadata,
+                         io.BytesIO(json.dumps({"message": message}).encode()))
+
+    def test_api_scope_fallback_is_bounded_and_rate_limit_fails_closed(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = a.API + "/branches/main"
+        response.read.return_value = b"{}"
+        for error in (self.api_error(403, "Resource not accessible by integration"),
+                      self.api_error(404, "Not Found")):
+            with patch.object(a, "build_opener") as build:
+                opener = build.return_value
+                opener.open.side_effect = [error, response]
+                self.assertEqual(a.api("branches/main", "synthetic"), {})
+                self.assertEqual(opener.open.call_count, 2)
+                self.assertEqual(opener.open.call_args_list[0].args[0].get_header("Authorization"),
+                                 "Bearer synthetic")
+                self.assertIsNone(opener.open.call_args_list[1].args[0].get_header("Authorization"))
+        for error in (self.api_error(403, "API rate limit exceeded"),
+                      self.api_error(429), self.api_error(403, headers={"X-RateLimit-Remaining": "0"}),
+                      self.api_error(403, headers={"Retry-After": "60"})):
+            with patch.object(a, "build_opener") as build, patch.object(a.time, "sleep") as sleep:
+                build.return_value.open.side_effect = error
+                with self.assertRaisesRegex(ValueError, "rate limited"):
+                    a.api("branches/main", "synthetic")
+                build.return_value.open.assert_called_once()
+                sleep.assert_not_called()
+        for error in (self.api_error(401, "Bad credentials"), self.api_error(403, "Forbidden")):
+            with patch.object(a, "build_opener") as build:
+                build.return_value.open.side_effect = error
+                with self.assertRaises(HTTPError):
+                    a.api("branches/main", "synthetic")
+                build.return_value.open.assert_called_once()
+
+    def test_transient_api_failures_retry_within_budget(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = a.API + "/branches/main"
+        response.read.return_value = b"{}"
+        with patch.object(a, "build_opener") as build, patch.object(a.time, "sleep") as sleep:
+            build.return_value.open.side_effect = [self.api_error(503), URLError("temporary"), response]
+            self.assertEqual(a.api("branches/main", "synthetic"), {})
+            self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+            self.assertEqual(build.return_value.open.call_count, 3)
+        with patch.object(a, "build_opener") as build, patch.object(a.time, "sleep"):
+            build.return_value.open.side_effect = [self.api_error(503) for _ in range(3)]
+            with self.assertRaises(HTTPError):
+                a.api("branches/main", "synthetic")
+            self.assertEqual(build.return_value.open.call_count, 3)
+
+    def test_discovery_passes_token_to_all_metadata_and_log_reads(self):
+        source = "a" * 40
+        run = {"id": 123, "run_attempt": 1, "head_sha": source, "head_branch": "main",
+               "path": ".github/workflows/publish-edge-amd64.yml",
+               "head_repository": {"full_name": a.CONSUMER}, "event": "push",
+               "conclusion": "failure"}
+        job = {"id": 456, "name": "publish-edge", "conclusion": "failure",
+               "steps": [{"name": "Build untagged edge base candidate", "number": 9,
+                          "conclusion": "failure"}]}
+        log = ("#49 2.982 ERROR: Ubuntu archive identity comparison: unmatched (210/212 matched); public image export blocked\n"
+               "#49 2.982 Unmatched source: dbus\t1.16.2-2ubuntu4.1\n"
+               "#49 2.982 Unmatched source: glibc\t2.43-2ubuntu2.8\n")
+        with patch.object(a, "api", side_effect=[{"commit": {"sha": source}},
+                {"workflow_runs": [run]}, {"jobs": [job]}, {"workflow_runs": []}]) as api, \
+             patch.object(a, "job_log", return_value=log) as logs:
+            self.assertEqual(a.discover("synthetic"), {("dbus", "1.16.2-2ubuntu4.1"),
+                                                        ("glibc", "2.43-2ubuntu2.8")})
+            self.assertEqual(api.call_count, 4)
+            self.assertTrue(all(c.args[1] == "synthetic" for c in api.call_args_list))
+            logs.assert_called_once_with(456, 9, "synthetic")
+
+    def test_job_log_uses_shared_client_and_falls_back_only_for_missing_step(self):
+        with patch.object(a, "github_read", side_effect=[self.api_error(404), b"job log"]) as read:
+            self.assertEqual(a.job_log(456, 9, "synthetic"), "job log")
+            self.assertEqual(read.call_args_list, [
+                call(a.API + "/actions/jobs/456/steps/9/logs", a.MAX_LOG, "synthetic"),
+                call(a.API + "/actions/jobs/456/logs", a.MAX_LOG, "synthetic")])
+        with patch.object(a, "github_read", side_effect=ValueError("GitHub API rate limited")) as read:
+            with self.assertRaisesRegex(ValueError, "rate limited"):
+                a.job_log(456, 9, "synthetic")
+            read.assert_called_once()
 
     def test_release_creation_uses_returned_id_without_relisting(self):
         tag = "ubuntu-test"

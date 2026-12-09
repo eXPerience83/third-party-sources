@@ -11,8 +11,9 @@ import re
 import subprocess
 import shutil
 import tempfile
+import time
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 REPO = "eXPerience83/third-party-sources"
 CONSUMER = "eXPerience83/remote-dev-containers"
@@ -82,29 +83,70 @@ def download(url, dest, size, digest):
 
 class StripAuthorization(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        require(newurl.startswith("https://"), "Insecure GitHub API redirect")
         request = super().redirect_request(req, fp, code, msg, headers, newurl)
         if request is not None:
             request.remove_header("Authorization")
         return request
 
 
-def job_log(job_id, step_number, token=""):
-    require(type(job_id) is int and type(step_number) is int, "Invalid job/step identity")
-    url = f"{API}/actions/jobs/{job_id}/steps/{step_number}/logs"
+def github_read(url, limit, token=""):
+    """Read trusted public consumer API endpoints with bounded retries.
+
+    The caller's repository-scoped read token may not have cross-repository
+    access. Only fall back to public access on explicit access denial/404;
+    never treat a failed metadata request as absence of missing sources.
+    """
+    require(url.startswith(API + "/"), "Unexpected GitHub API endpoint")
     headers = {"User-Agent": "third-party-source-archive", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28"}
     if token:
         headers["Authorization"] = "Bearer " + token
     opener = build_opener(StripAuthorization())
+    for attempt in range(3):
+        try:
+            with opener.open(Request(url, headers=headers), timeout=60) as res:
+                require(res.geturl().startswith("https://"), "Insecure GitHub API redirect")
+                data = res.read(limit + 1)
+            require(len(data) <= limit, "GitHub API response exceeds size limit")
+            return data
+        except HTTPError as exc:
+            # GitHub can deny a repository-scoped installation token access
+            # to another public repository. Retry anonymously only for that
+            # explicit permission error (or a potentially hidden resource).
+            with exc:
+                detail = exc.read(MAX_METADATA + 1)
+            try:
+                message = json.loads(detail).get("message", "").lower()
+            except (ValueError, AttributeError, UnicodeError):
+                message = ""
+            limited = (exc.code == 429 or exc.headers.get("X-RateLimit-Remaining") == "0"
+                       or "rate limit" in message or exc.headers.get("Retry-After") is not None)
+            if ("Authorization" in headers and not limited and attempt < 2
+                    and (exc.code == 404 or (exc.code == 403
+                         and "resource not accessible by integration" in message))):
+                del headers["Authorization"]
+                continue
+            if limited:
+                # Do not spin on exhausted quota or ignore Retry-After.
+                raise ValueError(f"GitHub API rate limited (HTTP {exc.code}); retry in a later run") from exc
+            if exc.code not in (500, 502, 503, 504) or attempt == 2:
+                raise
+        except (URLError, TimeoutError):
+            if attempt == 2:
+                raise
+        time.sleep(2 ** attempt)
+    raise ValueError("GitHub API retry limit reached")
+
+
+def job_log(job_id, step_number, token=""):
+    require(type(job_id) is int and type(step_number) is int, "Invalid job/step identity")
+    url = f"{API}/actions/jobs/{job_id}/steps/{step_number}/logs"
     # Some GitHub installations do not expose the individual-step endpoint.
     # Fall back to the bounded whole-job log only for the already validated build job.
     for endpoint in (url, f"{API}/actions/jobs/{job_id}/logs"):
         try:
-            with opener.open(Request(endpoint, headers=headers), timeout=60) as res:
-                require(res.geturl().startswith("https://"), "Insecure log redirect")
-                data = res.read(MAX_LOG + 1)
-            require(len(data) <= MAX_LOG, "Job log exceeds size limit")
-            return data.decode()
+            return github_read(endpoint, MAX_LOG, token).decode()
         except HTTPError as exc:
             if endpoint == url and exc.code in (403, 404):
                 continue
@@ -112,8 +154,8 @@ def job_log(job_id, step_number, token=""):
     raise ValueError("No accessible publication log")
 
 
-def api(path):
-    return json.loads(read(f"{API}/{path}", 4 * MAX_METADATA))
+def api(path, token=""):
+    return json.loads(github_read(f"{API}/{path}", 4 * MAX_METADATA, token))
 
 
 def control(text):
@@ -290,7 +332,7 @@ def publication_missing(run, job_name, steps, token=""):
     require(type(run["id"]) is int and run["id"] > 0
             and type(run["run_attempt"]) is int and run["run_attempt"] > 0,
             "Invalid publication identity")
-    jobs = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")["jobs"]
+    jobs = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100", token)["jobs"]
     matches = [j for j in jobs if j["name"] == job_name and j["conclusion"] == "failure"]
     if len(matches) != 1:
         return set()
@@ -302,11 +344,12 @@ def publication_missing(run, job_name, steps, token=""):
 
 
 def discover(token=""):
-    current = api("branches/main")["commit"]["sha"]
+    current = api("branches/main", token)["commit"]["sha"]
+    require(re.fullmatch(r"[a-f0-9]{40}", current), "Invalid main identity")
     result = set()
     for workflow, (job_name, *steps) in WORKFLOWS.items():
         path = f".github/workflows/{workflow}"
-        runs = api(f"actions/workflows/{workflow}/runs?branch=main&status=completed&per_page=5")["workflow_runs"]
+        runs = api(f"actions/workflows/{workflow}/runs?branch=main&status=completed&per_page=5", token)["workflow_runs"]
         eligible = [r for r in runs if r["head_sha"] == current and r["head_branch"] == "main"
                     and r["path"].split("@")[0] == path and r["head_repository"]["full_name"].lower() == CONSUMER.lower()
                     and r["event"] in ("push", "schedule", "workflow_dispatch")]

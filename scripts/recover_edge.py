@@ -21,9 +21,9 @@ def trusted_run(run, source):
 
 def candidate(token, now=None):
     now = now or datetime.now(timezone.utc)
-    source = archive.api("branches/main")["commit"]["sha"]
+    source = archive.api("branches/main", token)["commit"]["sha"]
     archive.require(re.fullmatch(r"[a-f0-9]{40}", source), "Invalid main identity")
-    runs = archive.api(f"actions/workflows/{WORKFLOW}/runs?branch=main&per_page=5")["workflow_runs"]
+    runs = archive.api(f"actions/workflows/{WORKFLOW}/runs?branch=main&per_page=5", token)["workflow_runs"]
     eligible = [r for r in runs if trusted_run(r, source)]
     if not eligible:
         return None
