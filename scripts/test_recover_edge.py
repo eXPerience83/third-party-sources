@@ -19,11 +19,14 @@ def run(**changes):
 class RecoveryTests(unittest.TestCase):
     def decision(self, runs, missing={PAIR}, available={PAIR}):
         with patch.object(r.archive, "api", side_effect=[
-                {"commit": {"sha": SHA}}, {"workflow_runs": runs}]), \
+                {"commit": {"sha": SHA}}, {"workflow_runs": runs}]) as api, \
              patch.object(r.archive, "publication_missing", return_value=missing) as failure, \
              patch.object(r.archive, "read", return_value=b"{}"), \
              patch.object(r.archive, "catalog_pairs", return_value=available) as catalog:
-            return r.candidate("synthetic", NOW), failure.call_count, catalog.call_count
+            result = r.candidate("synthetic", NOW)
+            self.assertEqual(api.call_count, 2)
+            self.assertTrue(all(c.args[1] == "synthetic" for c in api.call_args_list))
+            return result, failure.call_count, catalog.call_count
 
     def test_ready_only_when_all_sources_verified(self):
         self.assertEqual(self.decision([run()]), ((123, SHA, 1), 1, 1))
