@@ -1,0 +1,11 @@
+cups	2.4.16-1ubuntu1.5	cups_2.4.16-1ubuntu1.5.debian.tar.xz	430560	b55912f544def22fdfc2fde05914991ad7daab3b4a39255f113305e196fdb34b	ubuntu-files-f12366e75a63
+cups	2.4.16-1ubuntu1.5	cups_2.4.16-1ubuntu1.5.dsc	3447	c3df66a66d00b14924921d20a5c5d54e62c58a951a5ddd6f236d2186e3ce1884	ubuntu-files-f12366e75a63
+cups	2.4.16-1ubuntu1.5	cups_2.4.16.orig.tar.gz	8159166	0339587204b4f9428dd0592eb301dec0bf9ea6ea8dce5d9690d56be585aba92d	ubuntu-files-f12366e75a63
+cups	2.4.16-1ubuntu1.5	cups_2.4.16.orig.tar.gz.asc	228	94714372b58a5680d661613ad984444e555201b27bd562490c5a077d810b712d	ubuntu-files-f12366e75a63
+libxi	2:1.8.2-2ubuntu0.26.04.2	libxi_1.8.2-2ubuntu0.26.04.2.diff.gz	36102	8bbf5b997b77b2b080ef60a895ef638c1c40a4082b72f9268a8beebdda071478	ubuntu-files-f12366e75a63
+libxi	2:1.8.2-2ubuntu0.26.04.2	libxi_1.8.2-2ubuntu0.26.04.2.dsc	2456	41be387ad661beff20e177221241f3b34416660b2eab30be44ade564d220e877	ubuntu-files-f12366e75a63
+libxi	2:1.8.2-2ubuntu0.26.04.2	libxi_1.8.2.orig.tar.gz	611246	5542daec66febfeb6f51d57abfa915826efe2e3af57534f4105b82240ea3188d	ubuntu-files-f12366e75a63
+libxi	2:1.8.2-2ubuntu0.26.04.2	libxi_1.8.2.orig.tar.gz.asc	195	acfaf42beee3690980632c5ec4d9948276da969f07beea6bd09312d63fa7fb45	ubuntu-files-f12366e75a63
+tar	1.35+dfsg-4ubuntu0.5	tar_1.35+dfsg-4ubuntu0.5.debian.tar.xz	60196	bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a7798d04c4	ubuntu-files-f12366e75a63
+tar	1.35+dfsg-4ubuntu0.5	tar_1.35+dfsg-4ubuntu0.5.dsc	2169	cc7ae31eea74107049eaa0fd5b06a70fc0920ca2d3faab74cf6c179af4b5f07c	ubuntu-files-f12366e75a63
+tar	1.35+dfsg-4ubuntu0.5	tar_1.35+dfsg.orig.tar.xz	2111608	9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8	ubuntu-files-f12366e75a63
