@@ -58,58 +58,126 @@ jobs:
         if: github.event_name == 'push' || (github.event_name == 'schedule' && github.event.schedule == '17 3 * * 1')
         run: python3 scripts/archive_ubuntu.py audit-catalog
       # Temporary research only; this PR must not be merged.
-      - name: Verify exact historical source files from Ubuntu Snapshot
+      - name: Verify direct Launchpad source retrieval
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'research/25-ubuntu-snapshot-retrieval'
         run: |
           python3 - <<'PY'
           import hashlib
           import json
           from pathlib import Path
+          import re
           import sys
           import tempfile
+          from urllib.parse import urlencode, urlsplit, unquote
+          from urllib.request import build_opener, HTTPRedirectHandler, Request
+          
           sys.path.insert(0, "scripts")
           import archive_ubuntu as a
-
+          
+          # Experiment only: the API and file server must be public, with no auth.
+          API = "https://api.launchpad.net/1.0/ubuntu/+archive/primary"
+          SERIES = "https://api.launchpad.net/1.0/ubuntu/resolute"
+          BUDGET = 64 * 1024 * 1024
+          
+          def valid_url(url):
+              u = urlsplit(url)
+              return (u.scheme == "https" and u.netloc in
+                      {"api.launchpad.net", "launchpadlibrarian.net", "launchpad.net"}
+                      and not u.fragment)
+          
+          class OfficialRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  a.require(valid_url(newurl), "Unexpected redirect")
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+          
+          opener = build_opener(OfficialRedirect)
+          
+          def fetch(url, limit, destination=None):
+              a.require(valid_url(url), "Unexpected URL")
+              h = hashlib.sha256()
+              size = 0
+              with opener.open(Request(url, headers={"User-Agent": "source-retrieval-pilot"}), timeout=30) as res:
+                  a.require(valid_url(res.geturl()), "Unexpected final URL")
+                  with (destination.open("xb") if destination is not None else a.nullcontext()) as out:
+                      chunks = []
+                      while chunk := res.read(min(1024 * 1024, limit - size + 1)):
+                          size += len(chunk)
+                          a.require(size <= limit, "Response exceeds bound")
+                          h.update(chunk)
+                          if out is None:
+                              chunks.append(chunk)
+                          else:
+                              out.write(chunk)
+              return (b"".join(chunks) if destination is None else (size, h.hexdigest()))
+          
+          def metadata(url):
+              return json.loads(fetch(url, a.MAX_METADATA))
+          
+          def links(wanted):
+              name, version = wanted
+              data = metadata(API + "?" + urlencode({
+                  "ws.op": "getPublishedSources", "source_name": name,
+                  "version": version, "exact_match": "true", "distro_series": SERIES,
+                  "ws.size": 50}))
+              a.require(not data.get("next_collection_link"), "Publication lookup not bounded")
+              matches = [e for e in data["entries"]
+                         if (e.get("source_package_name"), e.get("source_package_version")) == wanted
+                         and e.get("distro_series_link") == SERIES
+                         and e.get("pocket") in ("Release", "Updates", "Security")
+                         and e.get("status") in ("Published", "Superseded", "Deleted", "Obsolete")
+                         and e.get("date_published")]
+              a.require(matches, "No exact previously published official record")
+              entry = max(matches, key=lambda e: e["date_published"])
+              pub = entry["self_link"]
+              a.require(re.fullmatch(re.escape(API) + r"/\+sourcepub/[0-9]+", pub), "Unexpected publication URL")
+              urls = metadata(pub + "?ws.op=sourceFileUrls")
+              a.require(isinstance(urls, list) and 1 < len(urls) <= 32, "Unexpected file URL list")
+              result = {}
+              for url in urls:
+                  a.require(valid_url(url), "Unexpected source file URL")
+                  filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+                  a.require(a.SAFE_FILE.fullmatch(filename) and filename not in result, "Invalid source filename")
+                  result[filename] = url
+              return entry["status"], result
+          
           raw = Path("manifests/ubuntu-files-f12366e75a63.tsv").read_bytes()
           catalog = json.loads(Path("catalog.json").read_text())
           entry, = [e for e in catalog["sets"] if e["release_tag"] == "ubuntu-files-f12366e75a63"]
-          a.require(hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
-                    "Reference manifest changed")
+          a.require(hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"], "Reference manifest changed")
           known = a.parse_file_manifest(raw)
-          cases = [
-              ("20261207T090000Z", [
-                  ("cups", "2.4.16-1ubuntu1.3"),
-                  ("libxi", "2:1.8.2-2ubuntu0.26.04.1"),
-                  ("tar", "1.35+dfsg-4ubuntu0.4")], False),
-              ("20261210T065300Z", sorted(known), True),
-          ]
+          older = [("cups", "2.4.16-1ubuntu1.3"),
+                   ("libxi", "2:1.8.2-2ubuntu0.26.04.1"),
+                   ("tar", "1.35+dfsg-4ubuntu0.4")]
           failures = []
-          for snapshot, pairs, compare in cases:
-              with tempfile.TemporaryDirectory() as tmp:
-                  root = Path(tmp)
-                  index = root / "index"
-                  index.mkdir()
-                  try:
-                      env = a.apt_environment(index, snapshot, "", "")
-                  except Exception as exc:
-                      failures.append((snapshot, "index", str(exc)))
-                      continue
-                  remaining = 64 * 1024 * 1024
-                  for i, wanted in enumerate(pairs):
-                      try:
-                          files = a.get_source(wanted, root / str(i), env, remaining)
-                          size = sum(n for n, _ in files.values())
-                          remaining -= size
-                          if compare:
-                              expected = {name: (n, digest) for name, (n, digest, _) in known[wanted].items()}
-                              a.require(files == expected, "Source bytes differ from admitted archive")
-                          print("VERIFIED", snapshot, *wanted, len(files), size,
-                                "matches archived hashes" if compare else "signed source index + dsc closure",
-                                flush=True)
-                      except Exception as exc:
-                          failures.append((snapshot, *wanted, str(exc)))
-                          break
-          print("Snapshot pilot failures:", failures)
+          verified = []
+          for wanted in sorted(known) + older:
+              try:
+                  status, urls = links(wanted)
+                  dsc, = [n for n in urls if n.endswith(".dsc")]
+                  with tempfile.TemporaryDirectory() as tmp:
+                      root = Path(tmp)
+                      dsc_meta = fetch(urls[dsc], a.MAX_METADATA, root / dsc)
+                      BUDGET -= dsc_meta[0]
+                      fields = a.dsc_control((root / dsc).read_bytes())
+                      a.require((fields["Source"], fields["Version"]) == wanted, "Wrong .dsc identity")
+                      components = a.checksums(fields["Checksums-Sha256"])
+                      expected = {**components, dsc: dsc_meta}
+                      a.require(set(urls) == set(expected), "Source file closure mismatch")
+                      if wanted in known:
+                          a.require(expected == {n: (size, digest) for n, (size, digest, _) in known[wanted].items()},
+                                    "Different from independently admitted SHA256 manifest")
+                      a.require(sum(size for size, _ in components.values()) <= BUDGET, "Pilot byte budget exceeded")
+                      for name, (size, digest) in components.items():
+                          BUDGET -= size
+                          a.require(fetch(urls[name], size, root / name) == (size, digest), "Source bytes mismatch")
+                      a.verify_dsc(wanted, expected, root / dsc)
+                      grade = "independent archive hash match" if wanted in known else "self-consistent dsc only; independent historical authentication pending"
+                      verified.append(wanted)
+                      print("VERIFIED", *wanted, status, len(expected), sum(size for size, _ in expected.values()), grade, flush=True)
+              except Exception as exc:
+                  failures.append((*wanted, repr(exc)))
+                  print("FAILED", repr(wanted), repr(exc), flush=True)
+          print("RESULT", json.dumps({"verified": verified, "failures": failures}))
           if failures:
               raise SystemExit(1)
           PY
