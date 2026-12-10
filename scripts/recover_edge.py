@@ -43,10 +43,12 @@ def candidate(token, now=None):
         print("Latest failure is not an explicit pre-export source mismatch.")
         return None
     catalog = json.loads(archive.read(CATALOG))
-    if not missing <= archive.catalog_pairs(catalog):
+    ready = missing <= archive.catalog_pairs(catalog)
+    if not ready:
         print("Waiting for verified public source archive:", sorted(missing))
-        return None
-    return run["id"], source, attempt
+    # Distinguish a genuine archive request from a ready retry without ever
+    # exposing a retry run ID before the public source gate is satisfied.
+    return run["id"], source, attempt, ready
 
 
 def main():
@@ -56,10 +58,14 @@ def main():
     if result is None:
         print("No eligible Edge retry.")
         return
-    run_id, source, attempt = result
-    print(f"Verified sources available; eligible Edge run {run_id}, attempt {attempt}, source {source}")
+    run_id, source, attempt, ready = result
+    key = "run_id" if ready else "archive_run_id"
+    if ready:
+        print(f"Verified sources available; eligible Edge run {run_id}, attempt {attempt}, source {source}")
+    else:
+        print(f"Archive required for Edge run {run_id}, attempt {attempt}, source {source}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-        stream.write(f"run_id={run_id}\nsource={source}\nattempt={attempt}\n")
+        stream.write(f"{key}={run_id}\nsource={source}\nattempt={attempt}\n")
 
 
 if __name__ == "__main__":

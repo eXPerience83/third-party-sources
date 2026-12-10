@@ -1,11 +1,14 @@
 name: Check Edge source recovery
-description: Read-only decision for a trusted failed Edge publication with verified source availability.
+description: Read-only decision for a trusted failed Edge publication; request archive or retry, never both.
 outputs:
   run_id:
     description: Eligible publication run ID, or empty.
     value: ${{ steps.check.outputs.run_id }}
+  archive_run_id:
+    description: Trusted publication run needing exact sources, or empty. Not a retry authorization.
+    value: ${{ steps.check.outputs.archive_run_id }}
   source:
-    description: Exact current main source revision.
+    description: Exact current main source revision of either decision.
     value: ${{ steps.check.outputs.source }}
   attempt:
     description: Current publication attempt.

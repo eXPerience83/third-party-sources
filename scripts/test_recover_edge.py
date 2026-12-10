@@ -1,5 +1,8 @@
 from datetime import datetime, timezone
 import unittest
+import os
+from pathlib import Path
+import tempfile
 from unittest.mock import patch
 import recover_edge as r
 
@@ -29,8 +32,8 @@ class RecoveryTests(unittest.TestCase):
             return result, failure.call_count, catalog.call_count
 
     def test_ready_only_when_all_sources_verified(self):
-        self.assertEqual(self.decision([run()]), ((123, SHA, 1), 1, 1))
-        self.assertEqual(self.decision([run()], available=set()), (None, 1, 1))
+        self.assertEqual(self.decision([run()]), ((123, SHA, 1, True), 1, 1))
+        self.assertEqual(self.decision([run()], available=set()), ((123, SHA, 1, False), 1, 1))
         self.assertEqual(self.decision([run()], missing=set()), (None, 1, 0))
 
     def test_no_retry_stale_or_untrusted(self):
@@ -44,7 +47,30 @@ class RecoveryTests(unittest.TestCase):
                       run(id=124, conclusion="success"), run(id=124, run_attempt=3),
                       run(id=124, created_at="2026-12-05T18:42:18Z")):
             self.assertEqual(self.decision([run(), newer]), (None, 0, 0))
-        self.assertEqual(self.decision([run(run_attempt=2)])[0], (123, SHA, 2))
+        self.assertEqual(self.decision([run(run_attempt=2)])[0], (123, SHA, 2, True))
+
+    def test_output_contract_never_requests_retry_before_archive(self):
+        cases = ((None, ""),
+                 ((123, SHA, 1, False), f"archive_run_id=123\nsource={SHA}\nattempt=1\n"),
+                 ((123, SHA, 2, True), f"run_id=123\nsource={SHA}\nattempt=2\n"))
+        for decision, expected in cases:
+            with self.subTest(decision=decision), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "output"
+                output.touch()
+                with patch.dict(os.environ, {"GITHUB_REPOSITORY": r.archive.CONSUMER,
+                                             "GITHUB_REF": "refs/heads/main",
+                                             "GITHUB_OUTPUT": str(output)}), \
+                     patch.object(r, "candidate", return_value=decision):
+                    r.main()
+                self.assertEqual(output.read_text(), expected)
+
+    def test_wrong_ref_rejects_before_decision(self):
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": r.archive.CONSUMER,
+                                     "GITHUB_REF": "refs/heads/other"}), \
+             patch.object(r, "candidate") as decision:
+            with self.assertRaises(ValueError):
+                r.main()
+            decision.assert_not_called()
 
     def test_unavailable_catalog_fails_closed(self):
         with patch.object(r.archive, "api", side_effect=[
