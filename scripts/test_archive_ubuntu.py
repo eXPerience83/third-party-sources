@@ -13,6 +13,34 @@ import archive_ubuntu as a
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_release_storage_counts_uploaded_assets_across_pages(self):
+        releases = [[{"id": 1, "tag_name": "public", "draft": False}],
+                    [{"id": 2, "tag_name": "draft", "draft": True}]]
+        public = [[{"id": 3, "size": 20, "state": "uploaded"}],
+                  [{"id": 4, "size": 30, "state": "uploaded"}]]
+        draft = [[{"id": 5, "size": 20, "state": "uploaded"},
+                  {"id": 6, "size": 0, "state": "starter"}]]
+        with patch.object(a, "command", side_effect=map(json.dumps, (releases, public, draft))) as cmd:
+            report = a.release_storage()
+        self.assertEqual(report["public_bytes"], 50)
+        self.assertEqual(report["draft_bytes"], 20)
+        self.assertEqual(report["uploaded_assets"], 3)
+        self.assertEqual(report["incomplete_assets"], 1)
+        self.assertEqual(cmd.call_args_list, [
+            call("gh", "api", "--paginate", "--slurp", f"repos/{a.REPO}/releases?per_page=100"),
+            call("gh", "api", "--paginate", "--slurp", f"repos/{a.REPO}/releases/1/assets?per_page=100"),
+            call("gh", "api", "--paginate", "--slurp", f"repos/{a.REPO}/releases/2/assets?per_page=100"),
+        ])
+
+    def test_release_storage_rejects_duplicate_or_invalid_asset_records(self):
+        release = [[{"id": 1, "tag_name": "public", "draft": False}]]
+        asset = {"id": 3, "size": 20, "state": "uploaded"}
+        for assets in ([[asset], [asset]], [[{**asset, "size": -1}]]):
+            with self.subTest(assets=assets), patch.object(
+                    a, "command", side_effect=map(json.dumps, (release, assets))):
+                with self.assertRaises(ValueError):
+                    a.release_storage()
+
     def test_exact_identity(self):
         self.assertEqual(a.pair("linux", "7.0.0-48.48"), ("linux", "7.0.0-48.48"))
         for name, version in (("../linux", "1"), ("linux", "$(id)"), ("linux", "latest")):

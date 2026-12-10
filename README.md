@@ -22,6 +22,8 @@ The same isolated native APT acquisition and exact source-record/closure checks 
 
 The existing archive workflow performs a full lightweight public catalog audit on main changes to the archive implementation and weekly (Monday 03:17 UTC). The weekly event is read-only: it does not discover new work or publish. Run the same audit from a trusted checkout with `python3 scripts/archive_ubuntu.py audit-catalog`. This checks public manifests and referenced asset availability, not all historical payload bytes; use exact anonymous byte verification for migration, missing/corrupt assets or material changes. Resolve failures under #2, keeping affected artifacts and prior source commitments in scope. This is separate from checking the sources required by a current binary candidate.
 
+The weekly historical audit also reports the actual uploaded Release asset bytes per release, separately for published releases and drafts, using paginated read-only GitHub metadata. Run `python3 scripts/archive_ubuntu.py report-storage` from a trusted checkout with an authenticated `gh` read token. This is a point-in-time inventory (not billing, Git/Actions/GHCR storage, growth prediction or a deletion/retention decision). Incomplete uploads are counted separately. No source downloads, cache or writes are performed by the report.
+
 Legacy tar releases stay readable and unchanged. The [migration runbook](docs/historical-migration.md) defines a later owner-approved, dry-run-first conversion; no automatic migration or historical deletion.
 
 ## Python and Berkeley DB
