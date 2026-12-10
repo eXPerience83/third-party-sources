@@ -71,7 +71,21 @@ jobs:
 
   archive:
     needs: test
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor_id == '16572400')) && needs.test.outputs.pairs != '[]'
+    # The configured App may only wake independently verified discovery.
+    # Explicit package/snapshot admission remains owner-only.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      needs.test.outputs.pairs != '[]' &&
+      ((github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') ||
+       github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' &&
+        (github.actor_id == '16572400' ||
+         (vars.SOURCE_RECOVERY_APP_ACTOR_ID != '' &&
+          github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID &&
+          inputs.package == '' && inputs.version == '' &&
+          inputs.pocket == '' && inputs.component == '' &&
+          inputs.snapshot == '' && inputs.dry_run == false &&
+          needs.test.outputs.pairs != ''))))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
