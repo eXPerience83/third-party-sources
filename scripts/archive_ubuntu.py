@@ -578,6 +578,45 @@ def command(*argv):
     return subprocess.check_output(argv, text=True, timeout=1800)
 
 
+def release_storage():
+    """Read-only inventory of actual uploaded assets; not retention eligibility."""
+    def pages(endpoint):
+        data = json.loads(command("gh", "api", "--paginate", "--slurp", endpoint))
+        require(isinstance(data, list) and all(isinstance(page, list) for page in data),
+                "Invalid release inventory response")
+        return [item for page in data for item in page]
+
+    rows = []
+    release_ids, asset_ids = set(), set()
+    for release in pages(f"repos/{REPO}/releases?per_page=100"):
+        rid = release["id"]
+        require(type(rid) is int and rid > 0 and rid not in release_ids
+                and type(release["draft"]) is bool and isinstance(release["tag_name"], str),
+                "Invalid or duplicate release inventory identity")
+        release_ids.add(rid)
+        size = count = incomplete = 0
+        for asset in pages(f"repos/{REPO}/releases/{rid}/assets?per_page=100"):
+            aid, n = asset["id"], asset["size"]
+            require(type(aid) is int and aid > 0 and aid not in asset_ids
+                    and type(n) is int and n >= 0, "Invalid or duplicate release asset")
+            asset_ids.add(aid)
+            if asset["state"] != "uploaded":
+                incomplete += 1
+                continue
+            size += n
+            count += 1
+        rows.append({"tag": release["tag_name"], "draft": release["draft"],
+                     "uploaded_assets": count, "uploaded_bytes": size,
+                     "incomplete_assets": incomplete})
+    return {"scope": "GitHub Release assets only (no Git, Actions or GHCR)",
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "public_bytes": sum(row["uploaded_bytes"] for row in rows if not row["draft"]),
+            "draft_bytes": sum(row["uploaded_bytes"] for row in rows if row["draft"]),
+            "uploaded_assets": sum(row["uploaded_assets"] for row in rows),
+            "incomplete_assets": sum(row["incomplete_assets"] for row in rows),
+            "releases": rows}
+
+
 def releases(tag):
     pages = json.loads(command("gh", "api", "--paginate", "--slurp",
                               f"repos/{REPO}/releases?per_page=100"))
@@ -697,7 +736,7 @@ def publish(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "publish", "probe", "probe-source", "audit-catalog"))
+    parser.add_argument("mode", choices=("prepare", "publish", "probe", "probe-source", "audit-catalog", "report-storage"))
     parser.add_argument("--package", default="")
     parser.add_argument("--version", default="")
     parser.add_argument("--pairs-json", default="")
@@ -721,6 +760,8 @@ def main():
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 stream.write("pairs=" + json.dumps(found, separators=(",", ":")) + "\n")
+    elif args.mode == "report-storage":
+        print(json.dumps(release_storage(), indent=2))
     elif args.mode == "audit-catalog":
         available = catalog_pairs()
         require(available, "No verified published Ubuntu source identities")

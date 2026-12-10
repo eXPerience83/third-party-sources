@@ -57,6 +57,11 @@ jobs:
       - name: Audit historical public source availability
         if: github.event_name == 'push' || (github.event_name == 'schedule' && github.event.schedule == '17 3 * * 1')
         run: python3 scripts/archive_ubuntu.py audit-catalog
+      - name: Report Release asset storage (read-only)
+        if: github.event_name == 'schedule' && github.event.schedule == '17 3 * * 1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/archive_ubuntu.py report-storage
       - name: Discover missing identities (read-only token)
         id: discovery
         if: (github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package == '' && inputs.version == '')
