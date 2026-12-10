@@ -57,6 +57,62 @@ jobs:
       - name: Audit historical public source availability
         if: github.event_name == 'push' || (github.event_name == 'schedule' && github.event.schedule == '17 3 * * 1')
         run: python3 scripts/archive_ubuntu.py audit-catalog
+      # Temporary research only; this PR must not be merged.
+      - name: Verify exact historical source files from Ubuntu Snapshot
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'research/25-ubuntu-snapshot-retrieval'
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+          import tempfile
+          sys.path.insert(0, "scripts")
+          import archive_ubuntu as a
+
+          raw = Path("manifests/ubuntu-files-f12366e75a63.tsv").read_bytes()
+          catalog = json.loads(Path("catalog.json").read_text())
+          entry, = [e for e in catalog["sets"] if e["release_tag"] == "ubuntu-files-f12366e75a63"]
+          a.require(hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
+                    "Reference manifest changed")
+          known = a.parse_file_manifest(raw)
+          cases = [
+              ("20261207T090000Z", [
+                  ("cups", "2.4.16-1ubuntu1.3"),
+                  ("libxi", "2:1.8.2-2ubuntu0.26.04.1"),
+                  ("tar", "1.35+dfsg-4ubuntu0.4")], False),
+              ("20261210T065300Z", sorted(known), True),
+          ]
+          failures = []
+          for snapshot, pairs, compare in cases:
+              with tempfile.TemporaryDirectory() as tmp:
+                  root = Path(tmp)
+                  index = root / "index"
+                  index.mkdir()
+                  try:
+                      env = a.apt_environment(index, snapshot, "", "")
+                  except Exception as exc:
+                      failures.append((snapshot, "index", str(exc)))
+                      continue
+                  remaining = 64 * 1024 * 1024
+                  for i, wanted in enumerate(pairs):
+                      try:
+                          files = a.get_source(wanted, root / str(i), env, remaining)
+                          size = sum(n for n, _ in files.values())
+                          remaining -= size
+                          if compare:
+                              expected = {name: (n, digest) for name, (n, digest, _) in known[wanted].items()}
+                              a.require(files == expected, "Source bytes differ from admitted archive")
+                          print("VERIFIED", snapshot, *wanted, len(files), size,
+                                "matches archived hashes" if compare else "signed source index + dsc closure",
+                                flush=True)
+                      except Exception as exc:
+                          failures.append((snapshot, *wanted, str(exc)))
+                          break
+          print("Snapshot pilot failures:", failures)
+          if failures:
+              raise SystemExit(1)
+          PY
       - name: Discover missing identities (read-only token)
         id: discovery
         if: (github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package == '' && inputs.version == '')
