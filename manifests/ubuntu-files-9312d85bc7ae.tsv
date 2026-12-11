@@ -1,0 +1,13 @@
+cups	2.4.16-1ubuntu1.6	cups_2.4.16-1ubuntu1.6.debian.tar.xz	430420	c3a2845f245cf6759a97fcf5558609791f03fbe20d2d89f522859c397fc1a74c	ubuntu-files-9312d85bc7ae
+cups	2.4.16-1ubuntu1.6	cups_2.4.16-1ubuntu1.6.dsc	3447	9a8a7137808cc9cd6d38498cd292da44e7975e0794c84d602f80b37d6566edd3	ubuntu-files-9312d85bc7ae
+cups	2.4.16-1ubuntu1.6	cups_2.4.16.orig.tar.gz	8159166	0339587204b4f9428dd0592eb301dec0bf9ea6ea8dce5d9690d56be585aba92d	ubuntu-files-f12366e75a63
+cups	2.4.16-1ubuntu1.6	cups_2.4.16.orig.tar.gz.asc	228	94714372b58a5680d661613ad984444e555201b27bd562490c5a077d810b712d	ubuntu-files-f12366e75a63
+jq	1.8.1-4ubuntu2.2	jq_1.8.1-4ubuntu2.2.debian.tar.xz	33860	0c98aa2d5ba313d462cd8dd50cedc337c08cd859a5645d155619dd0b7fa300a3	ubuntu-files-9312d85bc7ae
+jq	1.8.1-4ubuntu2.2	jq_1.8.1-4ubuntu2.2.dsc	2198	1af32685828bcd9684675c408e4bea32a08005a46a6fd986d28a8d5006cef1e5	ubuntu-files-9312d85bc7ae
+jq	1.8.1-4ubuntu2.2	jq_1.8.1.orig.tar.gz	1409730	51c4ec0913281d917f22a823d1ddcf17c9bc2be845fac987d5fe1d3ae78dd6a2	ubuntu-files-9312d85bc7ae
+openldap	2.6.13+dfsg-0ubuntu0.26.04.1	openldap_2.6.13+dfsg-0ubuntu0.26.04.1.debian.tar.xz	190072	84744f0dcf02926b5efb0152730e6999833615f2a0d0014e411da6ea8d9dbee1	ubuntu-files-9312d85bc7ae
+openldap	2.6.13+dfsg-0ubuntu0.26.04.1	openldap_2.6.13+dfsg-0ubuntu0.26.04.1.dsc	2968	a3d9603c9944dfab7a3f5bff0862903e4838f1a32868e3909e39eabbed0dcf40	ubuntu-files-9312d85bc7ae
+openldap	2.6.13+dfsg-0ubuntu0.26.04.1	openldap_2.6.13+dfsg.orig.tar.xz	3801012	61baeca1b41cd0620a8c40899fbc11657898e99ba4ba0e9328fac8e58c58effa	ubuntu-files-9312d85bc7ae
+patch	2.8-2ubuntu0.26.04.1	patch_2.8-2ubuntu0.26.04.1.debian.tar.xz	10620	a17cba9e2faa36104f540f2b04d97a561a9126edf42604ccaf708f6f57519a3e	ubuntu-files-9312d85bc7ae
+patch	2.8-2ubuntu0.26.04.1	patch_2.8-2ubuntu0.26.04.1.dsc	1831	00e1a82220c699b16a02347abd415ab43befa0d0eedb6061504227278a668143	ubuntu-files-9312d85bc7ae
+patch	2.8-2ubuntu0.26.04.1	patch_2.8.orig.tar.xz	907208	f87cee69eec2b4fcbf60a396b030ad6aa3415f192aa5f7ee84cad5e11f7f5ae3	ubuntu-files-9312d85bc7ae
