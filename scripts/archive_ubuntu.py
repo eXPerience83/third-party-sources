@@ -503,15 +503,20 @@ def parse_discovered(raw):
 def prepare(args):
     distribution = args.distribution
     require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
-    require(distribution == "ubuntu" or args.package, "Debian preparation requires an explicit identity")
     require(bool(args.package) == bool(args.version), "Supply both package and version or neither")
     require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")
-    require(not args.snapshot or args.package, "Snapshots require an explicit source identity")
+    require(not args.snapshot or args.package or (distribution == "debian" and args.pairs_json),
+            "Snapshots require explicit source identities")
     if args.package:
         require(not args.pairs_json, "Manual identity cannot be combined with discovered identities")
         requested = {pair(args.package, args.version)}
     else:
+        if distribution == "debian":
+            require(args.pairs_json, "Debian preparation requires explicit identities")
         requested = parse_discovered(args.pairs_json)
+        if distribution == "debian":
+            require(requested and len(requested) == len(json.loads(args.pairs_json)),
+                    "Debian batch must contain distinct exact identities")
     if not requested:
         print("No missing identities detected")
         return
@@ -625,16 +630,18 @@ def releases(tag):
     return matches[0] if matches else None
 
 
-def release_assets(tag, out, names, origins):
+def release_assets(tag, out, names, origins, *, distribution="ubuntu"):
     """Use the returned release ID, including for drafts without a Git tag."""
+    direct_tag_pattern(distribution)
+    label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
     existing = releases(tag)
     if existing is None:
         existing = json.loads(command(
             "gh", "api", "--method", "POST", f"repos/{REPO}/releases",
             "-f", f"tag_name={tag}", "-f", f"target_commitish={os.environ['GITHUB_SHA']}",
-            "-f", f"name=Ubuntu source set {tag.removeprefix('ubuntu-')}",
+            "-f", f"name={label} source set {tag.removeprefix(distribution + '-')}",
             "-F", "draft=true", "-f", "make_latest=false",
-            "-f", "body=Exact source files authenticated against signed Ubuntu indexes and .dsc hashes.\n"
+            "-f", f"body=Exact source files authenticated against signed {label} indexes and .dsc hashes.\n"
             + "\n".join(origins) + "\nThird-party licenses remain applicable."))
         require(existing["draft"] is True, "Expected a new draft")
     release_id = existing["id"]
@@ -667,17 +674,24 @@ def release_assets(tag, out, names, origins):
                 and actual["draft"] is False, "Release publication not confirmed")
 
 
-def publish(out):
+def publish(out, *, distribution="ubuntu"):
+    direct_tag_pattern(distribution)
     require(os.environ.get("GITHUB_REPOSITORY", "").lower() == REPO.lower()
             and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong publication repository/ref")
+    if distribution == "debian":
+        require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                and os.environ.get("GITHUB_ACTOR_ID") == "16572400",
+                "Debian publication requires explicit owner dispatch")
     plan = json.loads((out / "plan.json").read_text())
     tag = plan["release_tag"]
     manifest = out / "source-files.tsv"
     raw = manifest.read_bytes()
     require(len(raw) <= MAX_METADATA, "Direct source manifest too large")
-    records = parse_file_manifest(raw)
-    require(tag == source_set_tag(records) and len(records) <= MAX_PAIRS
-            and plan["distribution"] == "ubuntu" and plan["scope"] == "installed-source-files"
+    records = parse_file_manifest(raw, distribution=distribution)
+    require(tag == source_set_tag(records, distribution=distribution) and len(records) <= MAX_PAIRS
+            and plan["distribution"] == distribution and plan["scope"] == "installed-source-files"
+            and (distribution != "debian" or
+                 plan.get("profile") == "trixie-main")
             and plan["state"] == "published" and plan["manifest_sha256"] == sha(manifest)
             and plan["manifest"] == f"manifests/{tag}.tsv", "Invalid prepared release identity")
     require(sum(size for files in records.values() for size, _, _ in files.values()) <= MAX_ARCHIVE,
@@ -701,7 +715,7 @@ def publish(out):
         directions.append(f"\n### {n} {v}")
         for name, (_, digest, release) in sorted(files.items()):
             directions.append(f"- [{name}]({RELEASES}/{release}/sha256-{digest})")
-    release_assets(tag, out, tuple(names), plan["origins"] + directions)
+    release_assets(tag, out, tuple(names), plan["origins"] + directions, distribution=distribution)
     # Verify each distinct public asset once, including reused originals.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -720,14 +734,16 @@ def publish(out):
                        root / f"{release}-{digest}", native_name=dsc)
     plan.pop("origins")
     plan["public_download_verified_on"] = datetime.now(timezone.utc).date().isoformat()
-    plan["verification_scope"] = "GitHub Actions anonymous SHA-256 verification of manifest and all distinct native source assets; signed Ubuntu indexes and .dsc component hashes"
+    label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
+    plan["verification_scope"] = (f"GitHub Actions anonymous SHA-256 verification of manifest and all distinct "
+                                  f"native source assets; signed {label} indexes and .dsc component hashes")
     catalog["sets"].append(plan)
     Path(plan["manifest"]).write_bytes(raw)
     Path("catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
     command("git", "config", "user.name", "github-actions[bot]")
     command("git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
     command("git", "add", "--", "catalog.json", plan["manifest"])
-    command("git", "commit", "-m", f"Archive verified Ubuntu source set {tag}")
+    command("git", "commit", "-m", f"Archive verified {label} source set {tag}")
     # Non-forced push: concurrent changes are never overwritten.
     command("gh", "auth", "setup-git", "--hostname", "github.com")
     command("git", "push", "origin", "HEAD:refs/heads/main")
@@ -748,11 +764,12 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    if args.mode not in ("probe-source", "prepare") and (args.distribution != "ubuntu"
-            or args.keyring is not None or args.pocket in DEBIAN_POCKETS):
-        parser.error("Debian publication/discovery remains disabled")
-    if args.distribution == "debian" and args.mode == "prepare" and not args.package:
-        parser.error("Debian preparation requires an explicit package/version")
+    if args.mode in ("probe", "audit-catalog") and args.distribution != "ubuntu":
+        parser.error("Automatic discovery remains Ubuntu-only; audit covers both distributions")
+    if args.mode not in ("probe-source", "prepare") and args.keyring is not None:
+        parser.error("Keyring is for local acquisition only")
+    if args.distribution == "debian" and args.mode == "prepare" and not (args.package or args.pairs_json):
+        parser.error("Debian preparation requires explicit package/version or batch")
     if args.mode == "probe":
         found = discover(os.environ.get("DISCOVERY_TOKEN", ""))
         found = sorted(found - discovery_catalog_pairs(found)) if found else []
@@ -782,7 +799,7 @@ def main():
         prepare(args)
     else:
         require(args.output is not None, "Missing output")
-        publish(args.output)
+        publish(args.output, distribution=args.distribution)
 
 
 if __name__ == "__main__":
