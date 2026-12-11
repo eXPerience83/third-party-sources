@@ -19,6 +19,7 @@ REPO = "eXPerience83/third-party-sources"
 CONSUMER = "eXPerience83/remote-dev-containers"
 RELEASES = f"https://github.com/{REPO}/releases/download"
 API = f"https://api.github.com/repos/{CONSUMER}"
+CATALOG_HEAD_API = f"https://api.github.com/repos/{REPO}/branches/main"
 KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 MAX_ARCHIVE = 1800 * 1024 * 1024
 MAX_INDEX = 64 * 1024 * 1024
@@ -91,13 +92,13 @@ class StripAuthorization(HTTPRedirectHandler):
 
 
 def github_read(url, limit, token=""):
-    """Read trusted public consumer API endpoints with bounded retries.
+    """Read trusted public consumer API endpoints or the exact archive main ref with bounded retries.
 
     The caller's repository-scoped read token may not have cross-repository
     access. Only fall back to public access on explicit access denial/404;
     never treat a failed metadata request as absence of missing sources.
     """
-    require(url.startswith(API + "/"), "Unexpected GitHub API endpoint")
+    require(url.startswith(API + "/") or url == CATALOG_HEAD_API, "Unexpected GitHub API endpoint")
     headers = {"User-Agent": "third-party-source-archive", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28"}
     if token:

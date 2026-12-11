@@ -24,7 +24,7 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(r.archive, "api", side_effect=[
                 {"commit": {"sha": SHA}}, {"workflow_runs": runs}]) as api, \
              patch.object(r.archive, "publication_missing", return_value=missing) as failure, \
-             patch.object(r.archive, "read", return_value=b"{}"), \
+             patch.object(r, "current_catalog", return_value={}), \
              patch.object(r.archive, "catalog_pairs", return_value=available) as catalog:
             result = r.candidate("synthetic", NOW)
             self.assertEqual(api.call_count, 2)
@@ -72,11 +72,27 @@ class RecoveryTests(unittest.TestCase):
                 r.main()
             decision.assert_not_called()
 
+    def test_catalog_uses_current_immutable_ref(self):
+        new_sha = "b" * 40
+        with patch.object(r.archive, "github_read", return_value=(
+                b'{"commit":{"sha":"' + new_sha.encode() + b'"}}')) as ref, \
+             patch.object(r.archive, "read", return_value=b'{"sets":[]}') as raw:
+            self.assertEqual(r.current_catalog("synthetic"), {"sets": []})
+            ref.assert_called_once_with(r.archive.CATALOG_HEAD_API, r.archive.MAX_METADATA, "synthetic")
+            raw.assert_called_once_with(r.CATALOG.format(sha=new_sha))
+
+    def test_invalid_archive_ref_fails_closed(self):
+        with patch.object(r.archive, "github_read", return_value=b'{"commit":{"sha":"main"}}'), \
+             patch.object(r.archive, "read") as raw:
+            with self.assertRaises(ValueError):
+                r.current_catalog("synthetic")
+            raw.assert_not_called()
+
     def test_unavailable_catalog_fails_closed(self):
         with patch.object(r.archive, "api", side_effect=[
                 {"commit": {"sha": SHA}}, {"workflow_runs": [run()]}]), \
              patch.object(r.archive, "publication_missing", return_value={PAIR}), \
-             patch.object(r.archive, "read", side_effect=OSError("unavailable")):
+             patch.object(r, "current_catalog", side_effect=OSError("unavailable")):
             with self.assertRaises(OSError):
                 r.candidate("synthetic", NOW)
 
