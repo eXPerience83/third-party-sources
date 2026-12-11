@@ -9,7 +9,17 @@ import archive_ubuntu as archive
 WORKFLOW = "publish-edge-amd64.yml"
 MAX_ATTEMPTS = 3
 MAX_AGE = timedelta(hours=24)
-CATALOG = "https://raw.githubusercontent.com/eXPerience83/third-party-sources/main/catalog.json"
+CATALOG = "https://raw.githubusercontent.com/eXPerience83/third-party-sources/{sha}/catalog.json"
+
+
+def current_catalog(token):
+    # The mutable raw main URL may lag just after the archive writer commits.
+    # Resolve the current public ref and read its immutable catalog instead.
+    head = json.loads(archive.github_read(archive.CATALOG_HEAD_API, archive.MAX_METADATA, token))
+    sha = head["commit"]["sha"]
+    archive.require(isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{40}", sha),
+                    "Invalid archive main identity")
+    return json.loads(archive.read(CATALOG.format(sha=sha)))
 
 
 def trusted_run(run, source):
@@ -42,7 +52,7 @@ def candidate(token, now=None):
     if not missing:
         print("Latest failure is not an explicit pre-export source mismatch.")
         return None
-    catalog = json.loads(archive.read(CATALOG))
+    catalog = current_catalog(token)
     ready = missing <= archive.catalog_pairs(catalog)
     if not ready:
         print("Waiting for verified public source archive:", sorted(missing))
