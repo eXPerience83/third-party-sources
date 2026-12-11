@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "state": "published",
+  "scope": "Original source and exact build materials for identified Berkeley DB-backed CPython _dbm extensions in the 20261208 AMD64 runtime; not complete corresponding-source certification",
+  "upstream": {
+    "repository": "https://github.com/astral-sh/python-build-standalone",
+    "release": "20261208",
+    "commit": "36f883107d752dfa6bc5c01546d1765a617494d4",
+    "tree": "6415cf83586c89c1820b0f62b4d997d4e672b332",
+    "downloads_manifest": "https://github.com/astral-sh/python-build-standalone/blob/36f883107d752dfa6bc5c01546d1765a617494d4/pythonbuild/downloads.json",
+    "build_recipe": "https://github.com/astral-sh/python-build-standalone/blob/36f883107d752dfa6bc5c01546d1765a617494d4/cpython-unix/build-bdb.sh"
+  },
+  "consumer": {
+    "repository": "https://github.com/eXPerience83/remote-dev-containers",
+    "source_commit": "ebff87dadbf269df90c48d61ae63c76d47599793",
+    "runtime_versions": [
+      "3.14.11",
+      "3.15.3"
+    ],
+    "architecture": "amd64",
+    "license": "Sleepycat (bundled Berkeley DB notice, clause 3)",
+    "tracking": "https://github.com/eXPerience83/remote-dev-containers/issues/53"
+  },
+  "files": [
+    {
+      "name": "db-6.0.19.tar.gz",
+      "url": "https://ftp.osuosl.org/pub/blfs/conglomeration/db/db-6.0.19.tar.gz",
+      "size": 36541923,
+      "sha256": "2917c28f60903908c2ca4587ded1363b812c4e830a5326aaa77c9879d13ae18e",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/python-build-standalone-20261026/db-6.0.19.tar.gz"
+    },
+    {
+      "name": "Python-3.14.11.tar.xz",
+      "url": "https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz",
+      "size": 24249692,
+      "sha256": "700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/python-build-standalone-20261208/Python-3.14.11.tar.xz"
+    },
+    {
+      "name": "Python-3.15.3.tar.xz",
+      "url": "https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz",
+      "size": 26246652,
+      "sha256": "56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/python-build-standalone-20261208/Python-3.15.3.tar.xz"
+    }
+  ],
+  "remaining": [
+    "Preserve historical source availability and review any additional obligations for other architectures or changed linkage/build scope."
+  ],
+  "verification": {
+    "date": "2026-12-11",
+    "evidence": "Maintainer verified original source and recipe tree, exact official AMD64 install-only archive hashes and _dbm ELF linkage (https://github.com/eXPerience83/remote-dev-containers/issues/53#issuecomment-7635432278); anonymous download verification of three new archives, SHA256SUMS and reused BDB (https://github.com/eXPerience83/third-party-sources/issues/25#issuecomment-7635602241). GitHub Release metadata independently matched sizes and digests; not independent byte retrieval by connector."
+  },
+  "release_tag": "python-build-standalone-20261208",
+  "build_recipe_archive": {
+    "name": "python-build-standalone-20261208.tar.gz",
+    "url": "https://github.com/astral-sh/python-build-standalone/archive/36f883107d752dfa6bc5c01546d1765a617494d4.tar.gz",
+    "size": 400154,
+    "sha256": "496dbe13eae6286f37729a63a8af1f7fcc4326e06f7ffb3b6bb6d044e0316e74",
+    "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/python-build-standalone-20261208/python-build-standalone-20261208.tar.gz",
+    "digest_evidence": "Verified exact upstream Git tree and original public asset bytes by maintainer."
+  },
+  "checksum_manifest": {
+    "name": "SHA256SUMS",
+    "size": 281,
+    "sha256": "3428d60ed7772303cbc52e2b5ed964898f5bac07b6c203503914877e45b5081f",
+    "scope": "Three new archives only; verify reused BDB separately."
+  },
+  "public_download_verified_on": "2026-12-11",
+  "release_url": "https://github.com/eXPerience83/third-party-sources/releases/tag/python-build-standalone-20261208"
+}
