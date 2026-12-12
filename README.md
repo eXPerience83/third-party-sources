@@ -2,6 +2,14 @@
 
 Shared archive for corresponding source files required by distributed eXPerience83 project artifacts. Large source archives are stored as [Release assets](https://github.com/eXPerience83/third-party-sources/releases), not Git objects or runtime container layers.
 
+## License scope
+
+The original first-party automation code in this repository is licensed under the [MIT License](LICENSE), including the Python scripts and their tests in `scripts/`, the GitHub Actions workflows and composite actions in `.github/`, and our own configuration and associated documentation.
+
+This grant applies only to material for which the project holds the relevant rights. It does **not** relicense third-party software, source archives, upstream build recipes, patches, notices, license texts, or other third-party material, whether stored in Git, distributed as Release assets, or referenced by the catalog and manifests. Those materials remain subject to their respective upstream licenses and notices, including applicable corresponding-source and redistribution obligations.
+
+Catalog and manifest entries document provenance and source availability; they do not grant rights to the referenced materials. Preserve applicable upstream copyright and license notices when redistributing them.
+
 ## Initial archive
 
 The initial [Ubuntu source set `ubuntu-2406eb4b31c6`](https://github.com/eXPerience83/third-party-sources/releases/tag/ubuntu-2406eb4b31c6) is published for Remote Dev Containers. All four assets were downloaded without GitHub authentication and matched the local SHA-256 checksums (maintainer terminal verification, 2026-12-05). It contains 208 exact installed Ubuntu source package/version pairs. See [the source-access tracking issue](https://github.com/eXPerience83/remote-dev-containers/issues/426) for the scope, evidence and remaining work. A draft is not public source delivery.
