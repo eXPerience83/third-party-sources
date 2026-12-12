@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "state": "published",
+  "scope": "Historical AMD64 bundled Chromium/FFmpeg fork source, DEPS and original notices; partial source delivery, not complete linked-work or relink materials",
+  "consumer": {
+    "repository": "https://github.com/eXPerience83/remote-dev-containers",
+    "architecture": "amd64",
+    "tracking": "https://github.com/eXPerience83/remote-dev-containers/issues/53"
+  },
+  "upstream": {
+    "chromium": "https://chromium.googlesource.com/chromium/src/",
+    "ffmpeg": "https://chromium.googlesource.com/chromium/third_party/ffmpeg/",
+    "license": "LGPL-2.1-or-later (original bundled FFmpeg notices)"
+  },
+  "revisions": [
+    {
+      "revision": "1254",
+      "chromium_version": "158.0.8127.18",
+      "chromium_commit": "6449d9f9a6a906edff724b7b220199b3fde4615c",
+      "ffmpeg_commit": "42a2a7a2b2ceb0b1554af1e99a8cdaae189404bb",
+      "consumer_commit": "2410fea167c14bbab6fecc4b3ea41177741a7146",
+      "canonical_edge_run": 43231907974,
+      "browser_archive_sha256": "18352d22cb0cdf520cbff2ad8c41391f0e02a72886cb53b0fde4bdfc4bd075d6",
+      "stable_versions": [],
+      "ffmpeg_source": "ffmpeg-42a2a7a2b2ceb0b1554af1e99a8cdaae189404bb.tar.gz",
+      "chromium_deps": "chromium-158.0.8127.18-DEPS",
+      "original_notice": "rev1254-LICENSE.headless_shell"
+    },
+    {
+      "revision": "1255",
+      "chromium_version": "159.0.8154.6",
+      "chromium_commit": "98a2592026af8d673b9fa83b626ac68bdf4ae78a",
+      "ffmpeg_commit": "50888952b9399d6f95316f19916d1a8ba31765d5",
+      "consumer_commit": "4b9dbcfe313db174932dfb24701b5e5c1a2c9591",
+      "canonical_edge_run": 44890871082,
+      "browser_archive_sha256": "77a6442fd3c8acd3bef9e1067fc26f5ef464277d22f0e8cb58dc3e4077a3e458",
+      "stable_versions": [
+        "v0.3.0",
+        "v0.3.1",
+        "v0.4.0"
+      ],
+      "ffmpeg_source": "ffmpeg-50888952b9399d6f95316f19916d1a8ba31765d5.tar.gz",
+      "chromium_deps": "chromium-159.0.8154.6-DEPS",
+      "original_notice": "rev1255-LICENSE.headless_shell"
+    }
+  ],
+  "files": [
+    {
+      "name": "chromium-158.0.8127.18-DEPS",
+      "size": 191941,
+      "sha256": "3cc6c8cf39333b06915b52ee89352fa0c74607929d74b8e9f41b868c6595be81",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/chromium-ffmpeg-rev1254-rev1255/chromium-158.0.8127.18-DEPS"
+    },
+    {
+      "name": "chromium-159.0.8154.6-DEPS",
+      "size": 189993,
+      "sha256": "c3a944e29f04623e46235dd857da0f705b8678661e8f9356188084fdd402d9cd",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/chromium-ffmpeg-rev1254-rev1255/chromium-159.0.8154.6-DEPS"
+    },
+    {
+      "name": "ffmpeg-42a2a7a2b2ceb0b1554af1e99a8cdaae189404bb.tar.gz",
+      "size": 19167289,
+      "sha256": "70c42d833fd223daa9fd509a3e0ae7731e264f093885777fc987a35738622406",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/chromium-ffmpeg-rev1254-rev1255/ffmpeg-42a2a7a2b2ceb0b1554af1e99a8cdaae189404bb.tar.gz"
+    },
+    {
+      "name": "ffmpeg-50888952b9399d6f95316f19916d1a8ba31765d5.tar.gz",
+      "size": 19167587,
+      "sha256": "bbe3dc3d94c4483a8d6cd66f5022c37c4ebb025992a3c22189df63578d59df6d",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/chromium-ffmpeg-rev1254-rev1255/ffmpeg-50888952b9399d6f95316f19916d1a8ba31765d5.tar.gz"
+    },
+    {
+      "name": "rev1254-LICENSE.headless_shell",
+      "size": 2342403,
+      "sha256": "dd98ccbd268687cc52554f51179fe9781ea87bd94cb2afad803b24d6cc087217",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/chromium-ffmpeg-rev1254-rev1255/rev1254-LICENSE.headless_shell"
+    },
+    {
+      "name": "rev1255-LICENSE.headless_shell",
+      "size": 2293456,
+      "sha256": "fe9fd59e07a27efa69c816d4726b68564df93cd4b666eb81ac75df9dd61e2f92",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/chromium-ffmpeg-rev1254-rev1255/rev1255-LICENSE.headless_shell"
+    },
+    {
+      "name": "SHA256SUMS",
+      "size": 623,
+      "sha256": "b48cc3516728328908bce16501a14629a22476ce2bd9b5958b8bb3b6096ad8e2",
+      "release_asset_url": "https://github.com/eXPerience83/third-party-sources/releases/download/chromium-ffmpeg-rev1254-rev1255/SHA256SUMS"
+    }
+  ],
+  "verification": {
+    "date": "2026-12-12",
+    "evidence": "Owner verified all six input files and anonymous public downloads with SHA256SUMS; independent GitHub API readback of release ID, state, asset names, sizes and digests. Source-only release not Latest. No independent connector byte retrieval."
+  },
+  "remaining": [
+    "Establish complete corresponding linked-work source and/or objects and actual build controls sufficient to modify FFmpeg and relink each historical executable.",
+    "Exact Chromium tags and DEPS identified; generic headless_shell GN configuration disables FFmpeg, so actual Chrome for Testing build args or equivalent validated route are still needed.",
+    "Persistent access and recipient directions alongside historical binary distributions, including historical Stable releases; no assertion of full LGPL compliance."
+  ],
+  "release_id": 479241855,
+  "release_tag": "chromium-ffmpeg-rev1254-rev1255",
+  "release_url": "https://github.com/eXPerience83/third-party-sources/releases/tag/chromium-ffmpeg-rev1254-rev1255",
+  "public_download_verified_on": "2026-12-12"
+}
