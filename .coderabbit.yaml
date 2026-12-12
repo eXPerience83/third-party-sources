@@ -1,0 +1,103 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+early_access: false
+
+tone_instructions: "Be concise and evidence-based. Prioritize source integrity, least privilege, publication safety and reproducibility."
+
+reviews:
+  profile: "chill"
+  auto_approvals:
+    enabled: true
+    min_blocking_severity: "major"
+  high_level_summary: true
+  review_status: true
+  poem: false
+  in_progress_fortune: false
+  enable_prompt_for_ai_agents: true
+  abort_on_close: true
+  disable_cache: false
+
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
+
+  finishing_touches:
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+      - "[skip review]"
+      - "skip review"
+    labels:
+      - "!do-not-review"
+      - "!skip-review"
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "renovate[bot]"
+      - "github-actions[bot]"
+
+  path_instructions:
+    - path: ".github/**"
+      instructions: |
+        Review least privilege, immutable Action SHA pins, safe event triggers,
+        owner/App admission, untrusted inputs, read-only discovery and separation
+        from publication writes. Preserve exact-source verification, current-main
+        checks, concurrency and bounded recovery; do not broaden permissions.
+
+    - path: "scripts/**/*.py"
+      instructions: |
+        Review exact source identity, authenticated upstream metadata, checksum
+        and size validation, native archive closure, safe paths and filenames,
+        bounded network requests, token handling, idempotency and fail-closed
+        publication. Do not propose trust overrides or automatic historical deletion.
+        Keep fixes focused and preserve standard-library-only usage where present.
+
+    - path: "scripts/test_*.py"
+      instructions: |
+        Focus on deterministic behavioral coverage, including invalid inputs,
+        authentication boundaries, partial failures and exact identity matching.
+        Tests must not publish assets or require real credentials.
+
+    - path: "manifests/**"
+      instructions: |
+        Check provenance, immutable source identities and hashes, distribution
+        scope, compatibility with existing catalog readers, and preservation of
+        historical source-access commitments. Do not treat generated records as
+        proof of byte verification without evidence.
+
+    - path: "catalog.json"
+      instructions: |
+        Verify catalog consistency and exact manifest references. Preserve existing
+        entries and distinguish published, verified sources from draft assets.
+
+    - path: "**/*.md"
+      instructions: |
+        Ensure documented source retrieval and verification match implementation.
+        Distinguish first-party automation from third-party source licenses and
+        do not claim unverified publication or remediation.
+
+chat:
+  auto_reply: true
+
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    enabled: false
