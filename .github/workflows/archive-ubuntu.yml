@@ -42,7 +42,7 @@ permissions: {}
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -101,7 +101,7 @@ jobs:
           inputs.pocket == '' && inputs.component == '' &&
           inputs.snapshot == '' && inputs.dry_run == false &&
           needs.test.outputs.pairs != ''))))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     concurrency:
       group: ubuntu-source-archive
