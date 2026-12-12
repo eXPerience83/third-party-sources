@@ -68,6 +68,20 @@
         "manifests/**"
       ],
       "enabled": false
+    },
+    {
+      "description": "Keep source-archive runner OS upgrades owner-reviewed; validate native APT/keyring and publication compatibility before changing runner",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepNames": [
+        "ubuntu"
+      ],
+      "matchFileNames": [
+        ".github/workflows/archive-ubuntu.yml"
+      ],
+      "enabled": false
     }
-  ]
+  ],
+  "configMigration": true
 }
