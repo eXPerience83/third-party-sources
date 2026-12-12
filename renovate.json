@@ -9,7 +9,9 @@
     "github-actions",
     "custom.regex"
   ],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "timezone": "Europe/Madrid",
   "schedule": [
     "* 0-5 * * 1"
