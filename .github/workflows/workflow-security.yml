@@ -93,7 +93,8 @@ jobs:
       - name: Audit workflow and local composite action security
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
-          version: "1.33.1"
+          # The immutable Action revision selects its own hash-verified stable wheel lock.
+          version: latest
           inputs: .
           collect: all
           strict-collection: true

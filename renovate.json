@@ -1,0 +1,71 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "customManagers:githubActionsVersions"
+  ],
+  "enabledManagers": [
+    "github-actions",
+    "custom.regex"
+  ],
+  "dependencyDashboard": true,
+  "timezone": "Europe/Madrid",
+  "schedule": [
+    "* 0-5 * * 1"
+  ],
+  "prConcurrentLimit": 3,
+  "automerge": false,
+  "rebaseWhen": "behind-base-branch",
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "internalChecksFilter": "strict",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/workflow-security\\.yml$/"
+      ],
+      "matchStrings": [
+        "# renovate: shellcheck-release\\s+SHELLCHECK_TAG:\\s*\\\"(?<currentValue>v[^\\\"]+)\\\"\\s+SHELLCHECK_SHA256:\\s*\\\"(?<currentDigest>[0-9a-f]{64})\\\""
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "depNameTemplate": "koalaman/shellcheck",
+      "versioningTemplate": "semver-coerced"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Group versioned non-major Action updates, not digest-only updates",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "action"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ],
+      "groupName": "GitHub Actions non-major updates"
+    },
+    {
+      "description": "Keep security validators independently reviewable; ShellCheck version and checksum must update together",
+      "matchDepNames": [
+        "rhysd/actionlint",
+        "koalaman/shellcheck",
+        "go",
+        "zizmorcore/zizmor-action"
+      ],
+      "groupName": null
+    },
+    {
+      "description": "No automation owns archived source identities, release manifests or publication inventory",
+      "matchFileNames": [
+        "catalog.json",
+        "manifests/**"
+      ],
+      "enabled": false
+    }
+  ]
+}
