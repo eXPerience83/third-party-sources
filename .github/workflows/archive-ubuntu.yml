@@ -28,13 +28,13 @@ on:
         description: 'Optional Debian batch (up to 5 exact pairs, e.g. [["pkg","1.0"]]); leave package/version blank'
         type: string
       pocket:
-        description: "Optional Ubuntu/Debian pocket (blank searches supported pockets)"
-        type: choice
-        options: ["", "resolute-updates", "resolute-security", "resolute", "trixie", "trixie-updates", "trixie-security"]
+        description: "Optional pocket: resolute[-updates/-security] or trixie[-updates/-security]; blank searches supported pockets"
+        type: string
+        default: ""
       component:
-        description: "Optional component (Debian supports only main)"
-        type: choice
-        options: ["", "main", "universe"]
+        description: "Component: main or universe (Debian only main); blank searches supported components"
+        type: string
+        default: ""
       snapshot:
         description: "Optional official distribution snapshot timestamp YYYYMMDDTHHMMSSZ"
         type: string
@@ -81,13 +81,32 @@ jobs:
           MANUAL_PAIRS: ${{ inputs.debian_pairs_json }}
         run: |
           set -euo pipefail
-          if [[ "$DISTRIBUTION" != debian ]]; then
-            test -z "$MANUAL_PAIRS"
-            exit 0
-          fi
-          test "$GITHUB_ACTOR_ID" = 16572400
-          [[ -z "$COMPONENT" || "$COMPONENT" == main ]]
-          case "$POCKET" in ""|trixie|trixie-updates|trixie-security) ;; *) exit 1 ;; esac
+          case "$DISTRIBUTION" in
+            ubuntu)
+              case "$POCKET" in
+                ""|resolute-updates|resolute-security|resolute) ;;
+                *) echo "::error::Unsupported Ubuntu pocket"; exit 1 ;;
+              esac
+              case "$COMPONENT" in
+                ""|main|universe) ;;
+                *) echo "::error::Unsupported Ubuntu component"; exit 1 ;;
+              esac
+              test -z "$MANUAL_PAIRS"
+              exit 0
+              ;;
+            debian)
+              test "$GITHUB_ACTOR_ID" = 16572400
+              case "$POCKET" in
+                ""|trixie|trixie-updates|trixie-security) ;;
+                *) echo "::error::Unsupported Debian pocket"; exit 1 ;;
+              esac
+              case "$COMPONENT" in
+                ""|main) ;;
+                *) echo "::error::Unsupported Debian component"; exit 1 ;;
+              esac
+              ;;
+            *) echo "::error::Unsupported distribution"; exit 1 ;;
+          esac
           if [[ -n "$MANUAL_PAIRS" ]]; then
             [[ -z "$PACKAGE" && -z "$VERSION" ]]
             PYTHONPATH=scripts python3 -c 'import json, os; from archive_ubuntu import parse_discovered, require; raw = os.environ["MANUAL_PAIRS"]; pairs = parse_discovered(raw); require(pairs and len(pairs) == len(json.loads(raw)), "Invalid explicit batch")'
