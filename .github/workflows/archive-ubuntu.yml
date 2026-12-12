@@ -13,22 +13,30 @@ on:
       - ".github/workflows/archive-ubuntu.yml"
   workflow_dispatch:
     inputs:
+      distribution:
+        description: "Distribution (Debian requires explicit identities and owner dispatch)"
+        type: choice
+        options: ["ubuntu", "debian"]
+        default: ubuntu
       package:
         description: "Exact source package (leave both package/version blank for discovery)"
         type: string
       version:
         description: "Exact source version"
         type: string
+      debian_pairs_json:
+        description: 'Optional Debian batch (up to 5 exact pairs, e.g. [["pkg","1.0"]]); leave package/version blank'
+        type: string
       pocket:
-        description: "Ubuntu 26.04 pocket: resolute-updates, resolute-security, resolute (blank searches all)"
+        description: "Optional pocket: resolute[-updates/-security] or trixie[-updates/-security]; blank searches supported pockets"
         type: string
         default: ""
       component:
-        description: "Component: main or universe (blank searches both)"
+        description: "Component: main or universe (Debian only main); blank searches supported components"
         type: string
         default: ""
       snapshot:
-        description: "Optional official Ubuntu snapshot timestamp YYYYMMDDTHHMMSSZ"
+        description: "Optional official distribution snapshot timestamp YYYYMMDDTHHMMSSZ"
         type: string
       dry_run:
         description: "Discover/check only; no source download or write"
@@ -62,24 +70,53 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/archive_ubuntu.py report-storage
-      - name: Validate optional manual source selectors
+      - name: Validate manual source dispatch
         if: github.event_name == 'workflow_dispatch'
         env:
-          POCKET: ${{ inputs.pocket }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
           COMPONENT: ${{ inputs.component }}
+          POCKET: ${{ inputs.pocket }}
+          DISTRIBUTION: ${{ inputs.distribution }}
+          MANUAL_PAIRS: ${{ inputs.debian_pairs_json }}
         run: |
           set -euo pipefail
-          case "$POCKET" in
-            ""|resolute-updates|resolute-security|resolute) ;;
-            *) echo "::error::Unsupported Ubuntu pocket"; exit 1 ;;
+          case "$DISTRIBUTION" in
+            ubuntu)
+              case "$POCKET" in
+                ""|resolute-updates|resolute-security|resolute) ;;
+                *) echo "::error::Unsupported Ubuntu pocket"; exit 1 ;;
+              esac
+              case "$COMPONENT" in
+                ""|main|universe) ;;
+                *) echo "::error::Unsupported Ubuntu component"; exit 1 ;;
+              esac
+              test -z "$MANUAL_PAIRS"
+              exit 0
+              ;;
+            debian)
+              test "$GITHUB_ACTOR_ID" = 16572400
+              case "$POCKET" in
+                ""|trixie|trixie-updates|trixie-security) ;;
+                *) echo "::error::Unsupported Debian pocket"; exit 1 ;;
+              esac
+              case "$COMPONENT" in
+                ""|main) ;;
+                *) echo "::error::Unsupported Debian component"; exit 1 ;;
+              esac
+              ;;
+            *) echo "::error::Unsupported distribution"; exit 1 ;;
           esac
-          case "$COMPONENT" in
-            ""|main|universe) ;;
-            *) echo "::error::Unsupported Ubuntu component"; exit 1 ;;
-          esac
+          if [[ -n "$MANUAL_PAIRS" ]]; then
+            [[ -z "$PACKAGE" && -z "$VERSION" ]]
+            PYTHONPATH=scripts python3 -c 'import json, os; from archive_ubuntu import parse_discovered, require; raw = os.environ["MANUAL_PAIRS"]; pairs = parse_discovered(raw); require(pairs and len(pairs) == len(json.loads(raw)), "Invalid explicit batch")'
+          else
+            test -n "$PACKAGE"
+            test -n "$VERSION"
+          fi
       - name: Discover missing identities (read-only token)
         id: discovery
-        if: (github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package == '' && inputs.version == '')
+        if: (github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.distribution != 'debian' && inputs.package == '' && inputs.version == '')
         env:
           DISCOVERY_TOKEN: ${{ github.token }}
         run: python3 scripts/archive_ubuntu.py probe
@@ -97,6 +134,7 @@ jobs:
         (github.actor_id == '16572400' ||
          (vars.SOURCE_RECOVERY_APP_ACTOR_ID != '' &&
           github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID &&
+          inputs.distribution == 'ubuntu' && inputs.debian_pairs_json == '' &&
           inputs.package == '' && inputs.version == '' &&
           inputs.pocket == '' && inputs.component == '' &&
           inputs.snapshot == '' && inputs.dry_run == false &&
@@ -118,6 +156,7 @@ jobs:
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
       - name: Prepare missing sources without a publication token
         env:
+          DISTRIBUTION: ${{ inputs.distribution || 'ubuntu' }}
           PACKAGE: ${{ inputs.package }}
           VERSION: ${{ inputs.version }}
           POCKET: ${{ inputs.pocket }}
@@ -125,19 +164,33 @@ jobs:
           SNAPSHOT: ${{ inputs.snapshot }}
           DRY_RUN: ${{ inputs.dry_run }}
           DISCOVERED: ${{ needs.test.outputs.pairs }}
+          MANUAL_PAIRS: ${{ inputs.debian_pairs_json }}
         run: |
           set -euo pipefail
           args=()
           if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
-          python3 scripts/archive_ubuntu.py prepare \
+          if [[ "$DISTRIBUTION" == debian && "$DRY_RUN" != true ]]; then
+            # Same verified official Debian base used in the read-only acceptance.
+            image="python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e"
+            keyring="$RUNNER_TEMP/debian-archive-keyring.gpg"
+            docker pull --platform linux/amd64 "$image"
+            docker run --rm --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges:true --entrypoint /bin/cat "$image" \
+              /usr/share/keyrings/debian-archive-keyring.gpg > "$keyring"
+            test -s "$keyring"
+            args+=(--keyring "$keyring")
+          fi
+          if [[ "$DISTRIBUTION" == debian ]]; then DISCOVERED="$MANUAL_PAIRS"; fi
+          python3 scripts/archive_ubuntu.py prepare --distribution "$DISTRIBUTION" \
             --package "$PACKAGE" --version "$VERSION" --pocket "$POCKET" --pairs-json "$DISCOVERED" \
             --component "$COMPONENT" --snapshot "$SNAPSHOT" \
             --output "$RUNNER_TEMP/ubuntu-source-set" "${args[@]}"
       - name: Publish verified sources and append catalog
         env:
           GH_TOKEN: ${{ github.token }}
+          DISTRIBUTION: ${{ inputs.distribution || 'ubuntu' }}
         run: |
           set -euo pipefail
           if [[ ! -f "$RUNNER_TEMP/ubuntu-source-set/plan.json" ]]; then exit 0; fi
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          python3 scripts/archive_ubuntu.py publish --output "$RUNNER_TEMP/ubuntu-source-set"
+          python3 scripts/archive_ubuntu.py publish --distribution "$DISTRIBUTION" --output "$RUNNER_TEMP/ubuntu-source-set"
