@@ -1,0 +1,106 @@
+name: Workflow Security
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "57 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-security-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # renovate: datasource=github-releases depName=rhysd/actionlint
+  ACTIONLINT_VERSION: "v1.7.12"
+  # renovate: shellcheck-release
+  SHELLCHECK_TAG: "v0.11.0"
+  SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
+
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - name: Install actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install ShellCheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck_version="${SHELLCHECK_TAG#v}"
+          archive_path="${RUNNER_TEMP}/shellcheck.tar.gz"
+          tool_dir="${RUNNER_TEMP}/shellcheck-${shellcheck_version}"
+          download_url="https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_TAG}/shellcheck-${SHELLCHECK_TAG}.linux.x86_64.tar.gz"
+          curl --fail --location --retry 3 --output "$archive_path" "$download_url"
+          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$archive_path" | sha256sum --check
+          mkdir -p "$tool_dir"
+          tar --extract --gzip --file "$archive_path" \
+            --directory "$tool_dir" \
+            --strip-components=1 \
+            "shellcheck-${SHELLCHECK_TAG}/shellcheck"
+          echo "$tool_dir" >> "$GITHUB_PATH"
+
+      - name: Show validator versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          actionlint -version
+          shellcheck --version
+          expected_shellcheck_version="${SHELLCHECK_TAG#v}"
+          installed_shellcheck_version="$(shellcheck --version | awk '/^version:/ {print $2}')"
+          test "$installed_shellcheck_version" = "$expected_shellcheck_version"
+
+      - name: Run actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          actionlint
+
+
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit workflow and local composite action security
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          inputs: .
+          collect: all
+          strict-collection: true
+          online-audits: true
+          token: ${{ github.token }}
+          min-severity: high
+          min-confidence: medium
+          advanced-security: false
+          annotations: true
+          fail-on-no-inputs: true
