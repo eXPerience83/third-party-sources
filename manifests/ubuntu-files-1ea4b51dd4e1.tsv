@@ -1,0 +1,12 @@
+dpkg	1.23.7ubuntu1.1	dpkg_1.23.7ubuntu1.1.dsc	3360	c91bf94b71a6889b5b401cd0915c58d2ece2d27ad64d7203da841520a019d0b8	ubuntu-files-1ea4b51dd4e1
+dpkg	1.23.7ubuntu1.1	dpkg_1.23.7ubuntu1.1.tar.xz	5773128	255a951b47cc3f9f8cb10c09d42bc3fabcac263ea52750797f17f7f766fddadb	ubuntu-files-1ea4b51dd4e1
+patch	2.8-2ubuntu0.26.04.2	patch_2.8-2ubuntu0.26.04.2.debian.tar.xz	11500	2a7b855659346bb67e1e800a9d9c1cea8495bc13009bc8bcaaeefe995caaa71f	ubuntu-files-1ea4b51dd4e1
+patch	2.8-2ubuntu0.26.04.2	patch_2.8-2ubuntu0.26.04.2.dsc	1831	2fecd1f53a802e62ad8664d6108da67d9f517b0cbbbcea5de21939e6d8b34a3a	ubuntu-files-1ea4b51dd4e1
+patch	2.8-2ubuntu0.26.04.2	patch_2.8.orig.tar.xz	907208	f87cee69eec2b4fcbf60a396b030ad6aa3415f192aa5f7ee84cad5e11f7f5ae3	ubuntu-files-9312d85bc7ae
+perl	5.40.1-7ubuntu0.6	perl_5.40.1-7ubuntu0.6.debian.tar.xz	191328	46643c5455a001a96f393eb2cbc251158ee34027a075dade14f53c21e47b8262	ubuntu-files-1ea4b51dd4e1
+perl	5.40.1-7ubuntu0.6	perl_5.40.1-7ubuntu0.6.dsc	3052	22a7f2e6d55bfdebf639e1484d7a03f0e57f5247b5253c95a51609a3ae2a8809	ubuntu-files-1ea4b51dd4e1
+perl	5.40.1-7ubuntu0.6	perl_5.40.1.orig-regen-configure.tar.xz	421056	4ea023d08101443f6ed9dc3bdd9bb5f5e08087678dc9e443d195df22da36209a	ubuntu-files-1ea4b51dd4e1
+perl	5.40.1-7ubuntu0.6	perl_5.40.1.orig.tar.xz	13930924	dfa20c2eef2b4af133525610bbb65dd13777ecf998c9c5b1ccf0d308e732ee3f	ubuntu-files-1ea4b51dd4e1
+wget	1.25.0-2ubuntu4.5	wget_1.25.0-2ubuntu4.5.debian.tar.xz	44124	5dfc5090aa9123d2204f5af798719598ac28f83d089f9d438c6c0c176f416c9d	ubuntu-files-1ea4b51dd4e1
+wget	1.25.0-2ubuntu4.5	wget_1.25.0-2ubuntu4.5.dsc	2147	d84a8297c55ec9cc7ed4ef192ec3a693531cea8bf6b09a05345f6a8f65cb6a3d	ubuntu-files-1ea4b51dd4e1
+wget	1.25.0-2ubuntu4.5	wget_1.25.0.orig.tar.gz	5263736	766e48423e79359ea31e41db9e5c289675947a7fcf2efdcedb726ac9d0da3784	ubuntu-files-1ea4b51dd4e1
