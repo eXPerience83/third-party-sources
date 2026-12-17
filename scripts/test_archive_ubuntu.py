@@ -550,6 +550,32 @@ class ArchiveTests(unittest.TestCase):
                     a.release_assets(tag, out, (local.name,), [])
                 call.assert_not_called()
 
+    def test_debian_batch_requires_explicit_distinct_bounded_identities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = a.argparse.Namespace(package="", version="", snapshot="", pocket="",
+                                        component="", pairs_json="", dry_run=True,
+                                        output=Path(tmp) / "prepared", distribution="debian", keyring=None)
+            for raw in ("", "[]", '[["demo","1"],["demo","1"]]',
+                        json.dumps([["demo", str(i)] for i in range(a.MAX_PAIRS + 1)]),
+                        '[["demo","*"]]'):
+                args.pairs_json = raw
+                with self.subTest(raw=raw), patch.object(a, "catalog_pairs") as catalog:
+                    with self.assertRaises((ValueError, json.JSONDecodeError)):
+                        a.prepare(args)
+                    catalog.assert_not_called()
+            args.pairs_json = '[["demo","1"],["other","2"]]'
+            args.snapshot = "20261204T080500Z"
+            with patch.object(a, "catalog_pairs", return_value=set()), patch.object(
+                    a, "apt_environment") as apt:
+                a.prepare(args)
+                apt.assert_not_called()
+            self.assertFalse(args.output.exists())
+            args.package, args.version = "demo", "1"
+            with patch.object(a, "catalog_pairs") as catalog:
+                with self.assertRaises(ValueError):
+                    a.prepare(args)
+                catalog.assert_not_called()
+
     def test_debian_prepare_is_local_and_profile_scoped(self):
         original = b"original"
         digest = hashlib.sha256(original).hexdigest()
@@ -594,15 +620,20 @@ class ArchiveTests(unittest.TestCase):
                 release.assert_not_called()
 
     def test_prepare_batch_updates_once_and_reuses_original(self):
+        for distribution in ("ubuntu", "debian"):
+            with self.subTest(distribution=distribution):
+                self.check_prepare_batch(distribution)
+
+    def check_prepare_batch(self, distribution):
         identities = {("demo", "1.0-1"), ("demo", "1.0-2")}
         original = b"original source"
         digest = hashlib.sha256(original).hexdigest()
-        old = "ubuntu-files-" + "a" * 12
+        old = ("ubuntu-files-" if distribution == "ubuntu" else "debian-trixie-files-") + "a" * 12
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "prepared"
             args = a.argparse.Namespace(package="", version="", snapshot="", pocket="",
                                         component="", pairs_json=json.dumps(sorted(identities)),
-                                        dry_run=False, output=out, distribution="ubuntu", keyring=None)
+                                        dry_run=False, output=out, distribution=distribution, keyring=None)
             def apt_environment(scratch, *args, **kwargs):
                 (scratch / "sources.list").write_text("deb-src https://archive.ubuntu.com/ubuntu resolute main\n")
                 return {"APT_CONFIG": str(scratch / "apt.conf")}
@@ -627,7 +658,7 @@ class ArchiveTests(unittest.TestCase):
                 self.assertEqual(get.call_count, 2)
                 self.assertEqual(get.call_args_list[0].args[2], get.call_args_list[1].args[2])
                 self.assertLess(get.call_args_list[1].args[3], get.call_args_list[0].args[3])
-            records = a.parse_file_manifest((out / "source-files.tsv").read_bytes())
+            records = a.parse_file_manifest((out / "source-files.tsv").read_bytes(), distribution=distribution)
             self.assertEqual(set(records), identities)
             self.assertTrue(all(files["demo_1.0.orig.tar.gz"] == (len(original), digest, old)
                                 for files in records.values()))
@@ -635,13 +666,50 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(len(list(out.glob("sha256-*"))), 2)
             plan = json.loads((out / "plan.json").read_text())
             self.assertEqual(plan["manifest_sha256"], a.sha(out / "source-files.tsv"))
-            self.assertEqual(plan["release_tag"], a.source_set_tag(identities))
+            self.assertEqual(plan["release_tag"], a.source_set_tag(identities, distribution=distribution))
             self.assertEqual(plan["scope"], "installed-source-files")
 
+            # Exercise the actual common writer on a batch, including a reused
+            # original shared by two descriptors. All remote operations mocked.
+            root = Path(tmp)
+            (root / "manifests").mkdir()
+            (root / "catalog.json").write_text('{"schema_version":1,"sets":[]}')
+            def public_download(url, dest, size, wanted_digest):
+                filename = url.rsplit("/", 1)[1]
+                data = original if filename == f"sha256-{digest}" else (out / filename).read_bytes()
+                self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (size, wanted_digest))
+                if dest is not None:
+                    dest.write_bytes(data)
+            cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main",
+                                              "GITHUB_EVENT_NAME": "workflow_dispatch",
+                                              "GITHUB_ACTOR_ID": "16572400"}), patch.object(
+                        a, "release_assets") as release, patch.object(
+                        a, "download", side_effect=public_download) as fetch, patch.object(a, "command"):
+                    a.publish(out, distribution=distribution)
+                    self.assertEqual(fetch.call_count, 4)
+                    self.assertEqual(len(release.call_args.args[2]), 3)
+                    self.assertEqual(release.call_args.kwargs["distribution"], distribution)
+                    admitted = json.loads((root / "catalog.json").read_text())["sets"][0]
+                    self.assertEqual(admitted["distribution"], distribution)
+                    self.assertEqual(admitted["release_tag"], plan["release_tag"])
+                    self.assertEqual((root / admitted["manifest"]).read_bytes(),
+                                     (out / "source-files.tsv").read_bytes())
+            finally:
+                os.chdir(cwd)
+
     def test_publish_requires_exact_anonymous_files_and_dsc_closure(self):
+        for distribution in ("ubuntu", "debian"):
+            with self.subTest(distribution=distribution):
+                self.check_publication(distribution)
+
+    def check_publication(self, distribution):
         wanted = ("demo", "1.0-2")
-        tag = a.source_set_tag({wanted})
-        old = "ubuntu-files-" + "a" * 12
+        tag = a.source_set_tag({wanted}, distribution=distribution)
+        prefix = "ubuntu-files-" if distribution == "ubuntu" else "debian-trixie-files-"
+        old = prefix + "a" * 12
         orig = b"original"
         h = hashlib.sha256(orig).hexdigest()
         dsc = (f"Source: demo\nVersion: 1.0-2\nChecksums-Sha256:\n {h} {len(orig)} demo.orig.tar.gz\n").encode()
@@ -657,7 +725,8 @@ class ArchiveTests(unittest.TestCase):
             (out / "source-files.tsv").write_bytes(raw)
             (out / f"sha256-{d}").write_bytes(dsc)
             (out / "plan.json").write_text(json.dumps({
-                "distribution": "ubuntu", "scope": "installed-source-files", "state": "published",
+                "distribution": distribution, "scope": "installed-source-files", "state": "published",
+                **({"profile": "trixie-main"} if distribution == "debian" else {}),
                 "manifest": f"manifests/{tag}.tsv", "release_tag": tag,
                 "manifest_sha256": hashlib.sha256(raw).hexdigest(), "origins": []}))
             def download(url, dest, size, digest):
@@ -668,11 +737,41 @@ class ArchiveTests(unittest.TestCase):
             cwd = Path.cwd()
             try:
                 os.chdir(root)
-                with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main"}):
+                if distribution == "debian":
+                    for event, actor in (("schedule", "16572400"), ("workflow_dispatch", "99")):
+                        with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
+                                "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event,
+                                "GITHUB_ACTOR_ID": actor}), patch.object(a, "release_assets") as release:
+                            with self.assertRaisesRegex(ValueError, "explicit owner dispatch"):
+                                a.publish(out, distribution=distribution)
+                            release.assert_not_called()
+                    with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
+                            "GITHUB_REF": "refs/heads/feature", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                            "GITHUB_ACTOR_ID": "16572400"}), patch.object(a, "release_assets") as release:
+                        with self.assertRaisesRegex(ValueError, "Wrong publication repository/ref"):
+                            a.publish(out, distribution=distribution)
+                        release.assert_not_called()
+                    with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
+                            "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                            "GITHUB_ACTOR_ID": "16572400"}), patch.object(a, "release_assets") as release:
+                        path = out / "plan.json"
+                        saved = path.read_text()
+                        invalid = json.loads(saved)
+                        invalid["profile"] = "bookworm-main"
+                        path.write_text(json.dumps(invalid))
+                        try:
+                            with self.assertRaisesRegex(ValueError, "Invalid prepared release identity"):
+                                a.publish(out, distribution=distribution)
+                            release.assert_not_called()
+                        finally:
+                            path.write_text(saved)
+                with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main",
+                                             "GITHUB_EVENT_NAME": "workflow_dispatch",
+                                             "GITHUB_ACTOR_ID": "16572400"}):
                     with patch.object(a, "release_assets") as release, patch.object(
                             a, "download", side_effect=OSError("public file missing")), patch.object(a, "command") as cmd:
                         with self.assertRaises(OSError):
-                            a.publish(out)
+                            a.publish(out, distribution=distribution)
                         cmd.assert_not_called()
                         self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"], [])
                     # Correct public bytes alone do not prove the .dsc component closure.
@@ -697,7 +796,7 @@ class ArchiveTests(unittest.TestCase):
                     with patch.object(a, "release_assets"), patch.object(
                             a, "download", side_effect=download_bad_manifest), patch.object(a, "command") as cmd:
                         with self.assertRaisesRegex(ValueError, "component hashes differ"):
-                            a.publish(out)
+                            a.publish(out, distribution=distribution)
                         cmd.assert_not_called()
                         self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"], [])
                         self.assertFalse((root / f"manifests/{tag}.tsv").exists())
@@ -705,15 +804,18 @@ class ArchiveTests(unittest.TestCase):
                     plan_path.write_text(saved_plan)
                     with patch.object(a, "release_assets") as release, patch.object(
                             a, "download", side_effect=download) as fetch, patch.object(a, "command"):
-                        a.publish(out)
+                        a.publish(out, distribution=distribution)
                         self.assertEqual(set(release.call_args.args[2]), {"source-files.tsv", f"sha256-{d}"})
+                        self.assertEqual(release.call_args.kwargs["distribution"], distribution)
                         self.assertEqual(fetch.call_count, 3)
                         destinations = {c.args[0]: c.args[1] for c in fetch.call_args_list}
                         self.assertIsNone(destinations[f"{a.RELEASES}/{old}/sha256-{h}"])
                         self.assertIsNone(destinations[f"{a.RELEASES}/{tag}/source-files.tsv"])
                         self.assertIsNotNone(destinations[f"{a.RELEASES}/{tag}/sha256-{d}"])
                         self.assertEqual((root / f"manifests/{tag}.tsv").read_bytes(), raw)
-                        self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"][0]["release_tag"], tag)
+                        admitted = json.loads((root / "catalog.json").read_text())["sets"][0]
+                        self.assertEqual(admitted["release_tag"], tag)
+                        self.assertEqual(admitted["distribution"], distribution)
             finally:
                 os.chdir(cwd)
 
