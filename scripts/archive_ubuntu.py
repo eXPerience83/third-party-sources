@@ -273,22 +273,52 @@ def published_entries(catalog, distribution="ubuntu"):
             yield entry
 
 
-def retrieve_debian(wanted, output):
-    """Recover one cataloged identity anonymously, without APT or a publication token."""
-    catalog = json.loads(Path("catalog.json").read_text())
-    matches = []
-    for entry in published_entries(catalog, "debian"):
-        records = direct_records(entry)
-        if wanted in records:
-            matches.append(records[wanted])
-    require(len(matches) == 1, "Expected exactly one published Debian source identity")
-    files = matches[0]
+def local_manifest(entry, root=Path(".")):
+    tag = entry["release_tag"]
+    pattern = (direct_tag_pattern(entry["distribution"]) if entry["scope"] == "installed-source-files"
+               else r"ubuntu-[0-9a-f]{12}")
+    require(re.fullmatch(pattern, tag), "Invalid local manifest identity")
+    relative = f"manifests/{tag}.tsv"
+    require(entry["manifest"] == relative, "Invalid local manifest path")
+    path = root / relative
+    require(path.is_file() and not path.is_symlink(), "Missing or unsafe local manifest")
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_METADATA + 1)
+    require(len(raw) <= MAX_METADATA and hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
+            "Local manifest mismatch")
+    return raw
+
+
+def retrieve_debian(wanted, output, *, prepared=None):
+    """Recover one exact identity from a trusted local preparation or public catalog."""
+    if prepared is None:
+        catalog = json.loads(Path("catalog.json").read_text())
+        matches = [entry for entry in published_entries(catalog, "debian")
+                   if wanted in parse_file_manifest(local_manifest(entry), distribution="debian")]
+        require(len(matches) == 1, "Expected exactly one published Debian source identity")
+        files = direct_records(matches[0])[wanted]
+    else:
+        plan = json.loads((prepared / "plan.json").read_text())
+        raw = (prepared / "source-files.tsv").read_bytes()
+        records = parse_file_manifest(raw, distribution="debian")
+        require(len(raw) <= MAX_METADATA and plan["distribution"] == "debian"
+                and plan["profile"] == "trixie-main"
+                and plan["release_tag"] == source_set_tag(records, distribution="debian")
+                and plan["manifest_sha256"] == hashlib.sha256(raw).hexdigest()
+                and wanted in records, "Invalid prepared Debian source identity")
+        files = records[wanted]
     require(not output.exists() and not output.is_symlink(), "Output directory already exists")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         dest = Path(tmp) / "verified"
         dest.mkdir()
         for name, (size, digest, release) in files.items():
-            download(f"{RELEASES}/{release}/sha256-{digest}", dest / name, size, digest)
+            if prepared is not None and release == plan["release_tag"]:
+                local = prepared / f"sha256-{digest}"
+                require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
+                        and sha(local) == digest, "Prepared source asset differs")
+                shutil.copyfile(local, dest / name)
+            else:
+                download(f"{RELEASES}/{release}/sha256-{digest}", dest / name, size, digest)
         dsc = next(name for name in files if name.endswith(".dsc"))
         verify_dsc(wanted, {name: data[:2] for name, data in files.items()}, dest / dsc)
         dest.rename(output)
@@ -300,18 +330,8 @@ def discovery_catalog_pairs(requested, root=Path(".")):
     catalog = json.loads((root / "catalog.json").read_text())
     candidates = []
     for entry in published_entries(catalog):
-        tag = entry["release_tag"]
         direct = entry["scope"] == "installed-source-files"
-        pattern = r"ubuntu-files-[0-9a-f]{12}" if direct else r"ubuntu-[0-9a-f]{12}"
-        require(re.fullmatch(pattern, tag), "Invalid local manifest identity")
-        relative = f"manifests/{tag}.tsv"
-        require(entry["manifest"] == relative, "Invalid local manifest path")
-        path = root / relative
-        require(path.is_file() and not path.is_symlink(), "Missing or unsafe local manifest")
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_METADATA + 1)
-        require(len(raw) <= MAX_METADATA and hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
-                "Local manifest mismatch")
+        raw = local_manifest(entry, root)
         pairs = parse_file_manifest(raw) if direct else parse_pairs(raw)
         if not requested.isdisjoint(pairs):
             candidates.append(entry)
@@ -552,6 +572,8 @@ def prepare(args):
     if not missing:
         print("All requested source identities already archived")
         return
+    if distribution == "debian":
+        require(missing == requested, "Mixed archived and missing Debian identities; reconcile the original batch")
     print("Missing:", sorted(missing))
     if args.dry_run:
         return
@@ -698,9 +720,20 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
                 and actual["draft"] is False, "Release publication not confirmed")
 
 
-def recover_debian_manifest(tag, prepared, catalog):
-    """Keep the original locators after a public release missed catalog admission."""
-    raw = read(f"{RELEASES}/{tag}/source-files.tsv")
+def recover_debian_manifest(tag, prepared, catalog, existing):
+    """Keep the original locators of an interrupted public release or draft."""
+    if existing["draft"]:
+        assets = [item for item in existing["assets"] if item["name"] == "source-files.tsv"]
+        require(len(assets) == 1, "Missing or ambiguous draft manifest")
+        asset = assets[0]
+        require(type(asset["id"]) is int and asset["id"] > 0 and asset["state"] == "uploaded"
+                and 0 < asset["size"] <= MAX_METADATA, "Invalid draft manifest")
+        raw = command("gh", "api", f"repos/{REPO}/releases/assets/{asset['id']}",
+                      "-H", "Accept: application/octet-stream").encode()
+        require(len(raw) == asset["size"] and "sha256:" + hashlib.sha256(raw).hexdigest() == asset["digest"],
+                "Draft manifest differs")
+    else:
+        raw = read(f"{RELEASES}/{tag}/source-files.tsv")
     records = parse_file_manifest(raw, distribution="debian")
     require(records.keys() == prepared.keys(), "Published source identities differ")
     known = {entry["release_tag"]: entry for entry in published_entries(catalog, "debian")}
@@ -717,6 +750,17 @@ def recover_debian_manifest(tag, prepared, catalog):
                     reused[release] = {data for row in prior.values() for data in row.values()}
                 require((size, digest, release) in reused[release], "Unverified published source locator")
     return raw, records
+
+
+def verify_debian_approval(tag):
+    """Bind the owner dispatch to a separate, explicit decision on the exact source set."""
+    comment = os.environ.get("DEBIAN_APPROVAL", "")
+    require(re.fullmatch(r"[1-9][0-9]*", comment), "Missing Debian approval in #6")
+    receipt = json.loads(read(f"https://api.github.com/repos/{REPO}/issues/comments/{comment}"))
+    require(str(receipt["id"]) == comment and receipt["user"]["id"] == 16572400
+            and receipt["issue_url"] == f"https://api.github.com/repos/{REPO}/issues/6"
+            and f"Approve Debian source publication: {tag}" in receipt["body"].splitlines(),
+            "Debian approval does not match the owner, issue or source set")
 
 
 def publish(out, *, distribution="ubuntu"):
@@ -744,14 +788,30 @@ def publish(out, *, distribution="ubuntu"):
     catalog = json.loads(Path("catalog.json").read_text())
     if any(entry["release_tag"] == tag for entry in catalog["sets"]):
         raise ValueError("Catalog changed since prepare; run again")
+    if distribution == "debian":
+        verify_debian_approval(tag)
     existing = releases(tag)
     if existing is not None:
         require(existing["tag_name"] == tag and type(existing["draft"]) is bool,
                 "Unexpected release identity")
-    resume = distribution == "debian" and existing is not None and existing["draft"] is False
+    uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
+    resume = distribution == "debian" and bool(uploaded)
+    public = existing is not None and not existing["draft"]
     if resume:
-        raw, records = recover_debian_manifest(tag, records, catalog)
+        prepared = records
+        raw, records = recover_debian_manifest(tag, prepared, catalog, existing)
         plan["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        if not public:
+            # Only re-stage originals missing from an interrupted draft. A later
+            # preparation may have omitted them after a verified catalog reuse.
+            for identity, files in records.items():
+                for name, (size, digest, release) in files.items():
+                    asset = f"sha256-{digest}"
+                    local = out / asset
+                    if release == tag and asset not in uploaded and not local.exists():
+                        prior = prepared[identity][name][2]
+                        require(prior != tag, "Missing prepared source asset")
+                        download(f"{RELEASES}/{prior}/{asset}", local, size, digest)
     locators = {(release, digest): size for files in records.values()
                 for size, digest, release in files.values()}
     expected = {"source-files.tsv": (len(raw), plan["manifest_sha256"])}
@@ -759,7 +819,7 @@ def publish(out, *, distribution="ubuntu"):
         if release == tag:
             name = f"sha256-{digest}"
             local = out / name
-            if not resume:
+            if not (resume and (public or name in uploaded)):
                 require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
                         and sha(local) == digest, "Prepared source asset differs")
             expected[name] = (size, digest)
@@ -819,7 +879,10 @@ def main():
     parser.add_argument("--component", choices=("", *COMPONENTS), default="")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--prepared", type=Path, help="Local Debian preparation for retrieve-debian")
     args = parser.parse_args()
+    if args.prepared is not None and args.mode != "retrieve-debian":
+        parser.error("--prepared is only for retrieve-debian")
     if args.mode in ("probe", "audit-catalog") and args.distribution != "ubuntu":
         parser.error("Automatic discovery remains Ubuntu-only; audit covers both distributions")
     if args.mode not in ("probe-source", "prepare") and args.keyring is not None:
@@ -854,7 +917,7 @@ def main():
         require(args.distribution == "debian" and args.output is not None
                 and not (args.pairs_json or args.snapshot or args.pocket or args.component or args.dry_run),
                 "Supply one exact Debian identity and a new output directory")
-        retrieve_debian(pair(args.package, args.version), args.output)
+        retrieve_debian(pair(args.package, args.version), args.output, prepared=args.prepared)
     elif args.mode == "prepare":
         require(args.output is not None, "Missing output")
         prepare(args)
