@@ -20,6 +20,18 @@ apt-get source --download-only --only-source 'rust-sequoia-sqv=1.3.0-3'
 
 If updating the system indexes requires administrator privileges, use the isolated shared archivador's `probe-source` / local `prepare` instead; it does not modify global APT configuration. Repeat with the exact pairs below, separate output per identity. For older versions, use an explicit [official Debian snapshot](https://snapshot.debian.org/) and signed index for that version. A missing version requires investigation. Compare native filenames/sizes/SHA-256 from the signed exact source record and the .dsc component closure. The existing shared local preparation implements these checks. Do not execute or build downloaded code merely to check availability.
 
+### Recover a cataloged identity
+
+When `prepare` reports an already archived identity it creates no output. From a trusted checkout of the archive containing the published catalog entry, use the anonymous reader instead. Supply a new directory under a writable parent. For example, once the exact sqv source is cataloged:
+
+```sh
+python3 scripts/archive_ubuntu.py retrieve-debian --distribution debian \
+  --package rust-sequoia-sqv --version 1.3.0-3 --output ./sqv-source
+dpkg-source -x ./sqv-source/*.dsc ./sqv-unpacked
+```
+
+The reader checks the public manifest against the catalog SHA-256, selects one exact Trixie main identity and follows each release locator, including reused originals. It restores native filenames only after checking sizes, hashes, the descriptor identity and all component hashes. Missing or ambiguous identities, unavailable assets and inconsistent bytes stop recovery. A successful extraction establishes access to these files. Assess the build, relinking and notice requirements separately.
+
 ### sqv and Built-Using (7)
 
 ```text
