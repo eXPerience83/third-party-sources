@@ -1,0 +1,8 @@
+curl	8.18.0-1ubuntu2.9	curl_8.18.0-1ubuntu2.9.debian.tar.xz	132488	7c9ee7764883fe85543c9c94aafe55eab746572893faef7d451c3175c76a251c	ubuntu-files-14580fcdd49c
+curl	8.18.0-1ubuntu2.9	curl_8.18.0-1ubuntu2.9.dsc	3270	c8d45a9253a4a31e6911fb6c43f1f28a56005bcd5407b86f7cdf4d51a6aca002	ubuntu-files-14580fcdd49c
+curl	8.18.0-1ubuntu2.9	curl_8.18.0.orig.tar.gz	4182005	e9274a5f8ab5271c0e0e6762d2fce194d5f98acc568e4ce816845b2dcc0cf88f	ubuntu-files-14580fcdd49c
+curl	8.18.0-1ubuntu2.9	curl_8.18.0.orig.tar.gz.asc	488	449692ee6cbadc99762d1daa86b3faf95d60f82b1d45ea1a33e37adda4bd194b	ubuntu-files-14580fcdd49c
+perl	5.40.1-7ubuntu0.7	perl_5.40.1-7ubuntu0.7.debian.tar.xz	199908	8fdc9e9b593a1336e77e4ef8748ab10fb2d418347ebe26374fce748ca6d959f9	ubuntu-files-14580fcdd49c
+perl	5.40.1-7ubuntu0.7	perl_5.40.1-7ubuntu0.7.dsc	3023	3eac959c119feefbe2ed4a1c29f5d0bcc7fe16317de386b3dabe1e518ff67ee3	ubuntu-files-14580fcdd49c
+perl	5.40.1-7ubuntu0.7	perl_5.40.1.orig-regen-configure.tar.xz	421056	4ea023d08101443f6ed9dc3bdd9bb5f5e08087678dc9e443d195df22da36209a	ubuntu-files-1ea4b51dd4e1
+perl	5.40.1-7ubuntu0.7	perl_5.40.1.orig.tar.xz	13930924	dfa20c2eef2b4af133525610bbb65dd13777ecf998c9c5b1ccf0d308e732ee3f	ubuntu-files-1ea4b51dd4e1
