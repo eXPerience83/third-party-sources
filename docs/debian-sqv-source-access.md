@@ -24,6 +24,8 @@ If updating the system indexes requires administrator privileges, use the isolat
 
 `probe-source` checks the signed record. `prepare` acquires files and may reuse a public original. Its local output holds digest-named assets, a manifest and a plan. To restore native filenames for one identity, point the reader to the trusted output of that preparation. It checks the plan and manifest, verifies each local asset, fetches any reused files anonymously at their recorded release locators and verifies the .dsc closure.
 
+From a trusted checkout of the archive, run this command in the checkout. Adjust the preparation path if needed.
+
 ```sh
 python3 scripts/archive_ubuntu.py retrieve-debian --distribution debian \
   --package rust-sequoia-sqv --version 1.3.0-3 --prepared ./prepared --output ./sqv-source

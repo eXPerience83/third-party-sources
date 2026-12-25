@@ -242,19 +242,27 @@ def direct_records(entry):
     return parse_file_manifest(raw, distribution=distribution)
 
 
-def direct_source_pairs(entry, checked_assets, reusable=None):
-    records = direct_records(entry)
-    locators = {(tag, digest) for files in records.values()
-                for _, digest, tag in files.values()}
-    for release, digest in sorted(locators - checked_assets):
-        public_asset(f"{RELEASES}/{release}/sha256-{digest}")
-        checked_assets.add((release, digest))
+def direct_source_pairs(entry, checked_assets, reusable=None, *, requested=None):
+    records = None
+    if requested is not None and entry["distribution"] == "debian":
+        local = parse_file_manifest(local_manifest(entry), distribution="debian")
+        if requested.isdisjoint(local):
+            # The pinned local manifest suffices for deduplication. Only the
+            # selected reused assets will need public checks before writing.
+            records = local
+    if records is None:
+        records = direct_records(entry)
+        locators = {(tag, digest) for files in records.values()
+                    for _, digest, tag in files.values()}
+        for release, digest in sorted(locators - checked_assets):
+            public_asset(f"{RELEASES}/{release}/sha256-{digest}")
+            checked_assets.add((release, digest))
     if reusable is not None:
         for files in records.values():
             for size, digest, release in files.values():
                 previous = reusable.setdefault(digest, (size, release))
                 require(previous[0] == size, "Conflicting reusable source size")
-    return set(records)
+    return set(records) if requested is None else requested.intersection(records)
 
 
 def published_entries(catalog, distribution="ubuntu"):
@@ -338,14 +346,14 @@ def discovery_catalog_pairs(requested, root=Path(".")):
     return catalog_pairs({**catalog, "sets": candidates})
 
 
-def catalog_pairs(catalog=None, *, reusable=None, distribution="ubuntu"):
+def catalog_pairs(catalog=None, *, reusable=None, distribution="ubuntu", requested=None):
     if catalog is None:
         catalog = json.loads(Path("catalog.json").read_text())
     result = set()
     checked_assets = set()
     for entry in published_entries(catalog, distribution):
         if entry["scope"] == "installed-source-files":
-            result.update(direct_source_pairs(entry, checked_assets, reusable))
+            result.update(direct_source_pairs(entry, checked_assets, reusable, requested=requested))
             continue
         tag, archive = entry["release_tag"], entry["archive"]
         require(SAFE_FILE.fullmatch(tag) and SAFE_FILE.fullmatch(archive), "Invalid archive identity")
@@ -547,7 +555,7 @@ def parse_discovered(raw):
     return {pair(*row) for row in rows}
 
 
-def prepare(args):
+def requested_sources(args):
     distribution = args.distribution
     require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
     require(bool(args.package) == bool(args.version), "Supply both package and version or neither")
@@ -564,11 +572,18 @@ def prepare(args):
         if distribution == "debian":
             require(requested and len(requested) == len(json.loads(args.pairs_json)),
                     "Debian batch must contain distinct exact identities")
+    return requested
+
+
+def prepare(args):
+    distribution = args.distribution
+    requested = requested_sources(args)
     if not requested:
         print("No missing identities detected")
         return
     reusable = {}
-    missing = requested - catalog_pairs(reusable=reusable, distribution=distribution)
+    selected = requested if distribution == "debian" else None
+    missing = requested - catalog_pairs(reusable=reusable, distribution=distribution, requested=selected)
     if not missing:
         print("All requested source identities already archived")
         return
@@ -753,14 +768,32 @@ def recover_debian_manifest(tag, prepared, catalog, existing):
 
 
 def verify_debian_approval(tag):
-    """Bind the owner dispatch to a separate, explicit decision on the exact source set."""
-    comment = os.environ.get("DEBIAN_APPROVAL", "")
-    require(re.fullmatch(r"[1-9][0-9]*", comment), "Missing Debian approval in #6")
-    receipt = json.loads(read(f"https://api.github.com/repos/{REPO}/issues/comments/{comment}"))
-    require(str(receipt["id"]) == comment and receipt["user"]["id"] == 16572400
-            and receipt["issue_url"] == f"https://api.github.com/repos/{REPO}/issues/6"
-            and f"Approve Debian source publication: {tag}" in receipt["body"].splitlines(),
-            "Debian approval does not match the owner, issue or source set")
+    """Require the owner's decision and the earlier accepted scope in #6."""
+    def receipt(comment):
+        require(re.fullmatch(r"[1-9][0-9]*", comment), "Missing Debian approval in #6")
+        item = json.loads(read(f"https://api.github.com/repos/{REPO}/issues/comments/{comment}"))
+        require(str(item["id"]) == comment and item["user"]["id"] == 16572400
+                and item["issue_url"] == f"https://api.github.com/repos/{REPO}/issues/6",
+                "Debian approval must be recorded by the owner in #6")
+        return item["body"].splitlines()
+
+    approval = os.environ.get("DEBIAN_APPROVAL", "")
+    lines = receipt(approval)
+    reviews = [line.removeprefix("Scope review: ") for line in lines if line.startswith("Scope review: ")]
+    require(f"Approve Debian source publication: {tag}" in lines and len(reviews) == 1
+            and re.fullmatch(r"[1-9][0-9]*", reviews[0]) and int(reviews[0]) < int(approval),
+            "Debian approval must reference a prior scope review for this set")
+    scope = receipt(reviews[0])
+    evidence = [re.fullmatch(r"Consumer obligation: https://github.com/eXPerience83/"
+                             r"([a-zA-Z0-9_-]+)/issues/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)", line)
+                for line in scope if line.startswith("Consumer obligation: ")]
+    require(f"Independent acceptance: {tag}" in scope and len(evidence) == 1 and evidence[0],
+            "Debian approval lacks independent acceptance or a consumer obligation")
+    repo, issue, comment = evidence[0].groups()
+    base = f"https://api.github.com/repos/eXPerience83/{repo}/issues"
+    source = json.loads(read(f"{base}/comments/{comment}"))
+    require(str(source["id"]) == comment and source["issue_url"] == f"{base}/{issue}"
+            and source["body"].strip(), "Debian approval has invalid consumer evidence")
 
 
 def publish(out, *, distribution="ubuntu"):
@@ -823,6 +856,8 @@ def publish(out, *, distribution="ubuntu"):
                 require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
                         and sha(local) == digest, "Prepared source asset differs")
             expected[name] = (size, digest)
+        elif distribution == "debian":
+            public_asset(f"{RELEASES}/{release}/sha256-{digest}")
     directions = ["Download each file for the required exact version, saving it under its native name.",
                   "Verify SHA-256 against source-files.tsv, then use dpkg-source -x on the .dsc."]
     for (n, v), files in sorted(records.items()):

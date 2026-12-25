@@ -82,6 +82,7 @@ jobs:
           POCKET: ${{ inputs.pocket }}
           DISTRIBUTION: ${{ inputs.distribution }}
           MANUAL_PAIRS: ${{ inputs.debian_pairs_json }}
+          SNAPSHOT: ${{ inputs.snapshot }}
           DEBIAN_APPROVAL: ${{ inputs.debian_approval }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
@@ -116,13 +117,17 @@ jobs:
               ;;
             *) echo "::error::Unsupported distribution"; exit 1 ;;
           esac
-          if [[ -n "$MANUAL_PAIRS" ]]; then
-            [[ -z "$PACKAGE" && -z "$VERSION" ]]
-            PYTHONPATH=scripts python3 -c 'import json, os; from archive_ubuntu import parse_discovered, require; raw = os.environ["MANUAL_PAIRS"]; pairs = parse_discovered(raw); require(pairs and len(pairs) == len(json.loads(raw)), "Invalid explicit batch")'
-          else
-            test -n "$PACKAGE"
-            test -n "$VERSION"
-          fi
+          PYTHONPATH=scripts python3 - <<'PYTHON'
+          import argparse, os
+          from archive_ubuntu import prepare, requested_sources, source_set_tag, verify_debian_approval
+          args = argparse.Namespace(distribution="debian", package=os.environ["PACKAGE"],
+                                    version=os.environ["VERSION"], pairs_json=os.environ["MANUAL_PAIRS"],
+                                    snapshot=os.environ["SNAPSHOT"], dry_run=os.environ["DRY_RUN"] == "true")
+          if args.dry_run:
+              prepare(args)
+          else:
+              verify_debian_approval(source_set_tag(requested_sources(args), distribution="debian"))
+          PYTHON
       - name: Discover missing identities (read-only token)
         id: discovery
         if: (github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.distribution != 'debian' && inputs.package == '' && inputs.version == '')
@@ -137,6 +142,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       needs.test.outputs.pairs != '[]' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.distribution == 'debian' && inputs.dry_run) &&
       ((github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') ||
        github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' &&

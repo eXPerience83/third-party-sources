@@ -119,6 +119,27 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 a.catalog_pairs(catalog, distribution="debian")
 
+    def test_debian_preparation_uses_local_manifest_for_unrelated_older_set(self):
+        tag = a.source_set_tag({("demo", "1")}, distribution="debian")
+        raw = (f"demo\t1\tdemo.dsc\t20\t{'1' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t100\t{'2' * 64}\t{tag}\n").encode()
+        row = {"distribution": "debian", "profile": "trixie-main",
+               "scope": "installed-source-files", "state": "published",
+               "release_tag": tag, "public_download_verified_on": "2026-12-08",
+               "manifest": f"manifests/{tag}.tsv", "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        catalog = {"schema_version": 1, "sets": [row]}
+        with patch.object(a, "local_manifest", return_value=raw), \
+             patch.object(a, "read", side_effect=OSError("unavailable")) as read, \
+             patch.object(a, "public_asset") as head:
+            reusable = {}
+            self.assertEqual(a.catalog_pairs(catalog, distribution="debian", reusable=reusable,
+                                             requested={("demo", "2")}), set())
+            self.assertEqual(reusable["2" * 64], (100, tag))
+            read.assert_not_called()
+            head.assert_not_called()
+            with self.assertRaises(OSError):
+                a.catalog_pairs(catalog, distribution="debian", reusable={}, requested={("demo", "1")})
+
     def test_catalog_mixed_legacy_and_direct_scope(self):
         raw = b"demo\t1.0-1\n"
         legacy = {"distribution": "ubuntu", "scope": "installed-source-pairs",
@@ -132,7 +153,7 @@ class ArchiveTests(unittest.TestCase):
                 legacy, direct, {**direct, "state": "staged"}]}),
                 {("demo", "1.0-1"), ("demo", "1.0-2")})
             head.assert_called_once_with(f"{a.RELEASES}/old/sources.tar")
-            files.assert_called_once_with(direct, set(), None)
+            files.assert_called_once_with(direct, set(), None, requested=None)
 
     def test_discovery_prefilters_local_manifests_but_requires_public_evidence(self):
         old = "ubuntu-" + "a" * 12
@@ -544,11 +565,12 @@ class ArchiveTests(unittest.TestCase):
                 a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))}, [], existing=a.releases(tag))
                 call.assert_called_once()
                 self.assertIn("PATCH", call.call_args.args)
-            asset["digest"] = "sha256:" + "0" * 64
-            with patch.object(a, "releases", return_value=draft), patch.object(a, "command") as call:
-                with self.assertRaises(ValueError):
-                    a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))}, [], existing=a.releases(tag))
-                call.assert_not_called()
+            for change in ({"digest": "sha256:" + "0" * 64}, {"size": asset["size"] + 1}):
+                bad = {**draft, "assets": [{**asset, **change}]}
+                with self.subTest(change=change), patch.object(a, "command") as call:
+                    with self.assertRaisesRegex(ValueError, "Release asset differs"):
+                        a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))}, [], existing=bad)
+                    call.assert_not_called()
 
     def test_debian_batch_requires_explicit_distinct_bounded_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -648,7 +670,7 @@ class ArchiveTests(unittest.TestCase):
                 (output / f"demo_{wanted[1]}.dsc").write_bytes(dsc)
                 return {"demo_1.0.orig.tar.gz": (len(original), digest),
                         f"demo_{wanted[1]}.dsc": (len(dsc), hashlib.sha256(dsc).hexdigest())}
-            def catalog(*args, reusable=None, distribution="ubuntu"):
+            def catalog(*args, reusable=None, distribution="ubuntu", requested=None):
                 reusable[digest] = (len(original), old)
                 return set()
             with patch.object(a, "catalog_pairs", side_effect=catalog), patch.object(
@@ -689,9 +711,14 @@ class ArchiveTests(unittest.TestCase):
                                               "GITHUB_EVENT_NAME": "workflow_dispatch",
                                               "GITHUB_ACTOR_ID": "16572400"}), patch.object(
                         a, "release_assets") as release, patch.object(
-                        a, "download", side_effect=public_download) as fetch, patch.object(a, "command"):
+                        a, "download", side_effect=public_download) as fetch, patch.object(a, "command"), \
+                     patch.object(a, "public_asset") as probe:
                     a.publish(out, distribution=distribution)
                     self.assertEqual(fetch.call_count, 4)
+                    if distribution == "debian":
+                        probe.assert_called_once_with(f"{a.RELEASES}/{old}/sha256-{digest}")
+                    else:
+                        probe.assert_not_called()
                     self.assertEqual(len(release.call_args.args[2]), 3)
                     self.assertEqual(release.call_args.kwargs["distribution"], distribution)
                     admitted = json.loads((root / "catalog.json").read_text())["sets"][0]
@@ -771,7 +798,14 @@ class ArchiveTests(unittest.TestCase):
                             path.write_text(saved)
                 with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main",
                                              "GITHUB_EVENT_NAME": "workflow_dispatch",
-                                             "GITHUB_ACTOR_ID": "16572400"}):
+                                             "GITHUB_ACTOR_ID": "16572400"}), patch.object(a, "public_asset") as probe:
+                    if distribution == "debian":
+                        with patch.object(a, "release_assets") as release:
+                            probe.side_effect = OSError("Unreachable reused original")
+                            with self.assertRaisesRegex(OSError, "Unreachable reused original"):
+                                a.publish(out, distribution=distribution)
+                            release.assert_not_called()
+                            probe.side_effect = None
                     with patch.object(a, "release_assets") as release, patch.object(
                             a, "download", side_effect=OSError("public file missing")), patch.object(a, "command") as cmd:
                         with self.assertRaises(OSError):
@@ -827,13 +861,28 @@ class ArchiveTests(unittest.TestCase):
         tag = a.source_set_tag({("demo", "1")}, distribution="debian")
         receipt = {"id": 123, "user": {"id": 16572400},
                    "issue_url": f"https://api.github.com/repos/{a.REPO}/issues/6",
-                   "body": f"Approve Debian source publication: {tag}"}
+                   "body": f"Approve Debian source publication: {tag}\nScope review: 122"}
+        scope = {**receipt, "id": 122, "body": f"Independent acceptance: {tag}\n"
+                 "Consumer obligation: https://github.com/eXPerience83/news-bulletin-playlist/issues/738#issuecomment-99"}
+        consumer = {"id": 99, "issue_url": "https://api.github.com/repos/eXPerience83/news-bulletin-playlist/issues/738",
+                    "body": "Evidence for the distributed demo binary"}
         with patch.dict(os.environ, {"DEBIAN_APPROVAL": "123"}), patch.object(a, "read") as read:
-            read.return_value = json.dumps(receipt).encode()
+            read.side_effect = map(lambda obj: json.dumps(obj).encode(), [receipt, scope, consumer])
             a.verify_debian_approval(tag)
+            self.assertEqual(read.call_count, 3)
             for change in ({"user": {"id": 1}}, {"id": 124}, {"issue_url": "https://example.test/6"},
-                           {"body": "Approve Debian source publication: another-set"}):
-                read.return_value = json.dumps({**receipt, **change}).encode()
+                           {"body": f"Approve Debian source publication: {tag}"},
+                           {"body": "Approve Debian source publication: another-set\nScope review: 122"},
+                           {"body": f"Approve Debian source publication: {tag}\nScope review: 123"}):
+                read.side_effect = [json.dumps({**receipt, **change}).encode()]
+                with self.assertRaisesRegex(ValueError, "Debian approval"):
+                    a.verify_debian_approval(tag)
+            for invalid in ([{**scope, "body": f"Independent acceptance: {tag}"}],
+                            [{**scope, "body": scope["body"].replace(tag, "another-set")}],
+                            [{**scope, "user": {"id": 1}}],
+                            [scope, {**consumer, "issue_url": "https://example.test/738"}],
+                            [scope, {**consumer, "body": ""}]):
+                read.side_effect = [json.dumps(obj).encode() for obj in [receipt, *invalid]]
                 with self.assertRaisesRegex(ValueError, "Debian approval"):
                     a.verify_debian_approval(tag)
         with patch.dict(os.environ, {"DEBIAN_APPROVAL": ""}), patch.object(a, "read") as read:
