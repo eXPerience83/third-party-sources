@@ -230,7 +230,7 @@ def public_asset(url):
         require(res.geturl().startswith("https://"), "Insecure archive redirect")
 
 
-def direct_source_pairs(entry, checked_assets, reusable=None):
+def direct_records(entry):
     tag = entry["release_tag"]
     distribution = entry["distribution"]
     require(re.fullmatch(direct_tag_pattern(distribution), tag), "Invalid direct release tag")
@@ -239,18 +239,31 @@ def direct_source_pairs(entry, checked_assets, reusable=None):
     raw = read(f"{RELEASES}/{tag}/source-files.tsv")
     require(hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
             "Direct source manifest mismatch")
-    records = parse_file_manifest(raw, distribution=distribution)
-    locators = {(tag, digest) for files in records.values()
-                for _, digest, tag in files.values()}
-    for release, digest in sorted(locators - checked_assets):
-        public_asset(f"{RELEASES}/{release}/sha256-{digest}")
-        checked_assets.add((release, digest))
+    return parse_file_manifest(raw, distribution=distribution)
+
+
+def direct_source_pairs(entry, checked_assets, reusable=None, *, requested=None):
+    records = None
+    if requested is not None and entry["distribution"] == "debian":
+        local = parse_file_manifest(local_manifest(entry), distribution="debian")
+        if requested.isdisjoint(local):
+            # The pinned local manifest suffices for deduplication. Only the
+            # selected reused assets will need public checks before writing.
+            records = local
+    if records is None:
+        records = direct_records(entry)
+        locators = {(tag, digest) for identity, files in records.items()
+                    if requested is None or identity in requested
+                    for _, digest, tag in files.values()}
+        for release, digest in sorted(locators - checked_assets):
+            public_asset(f"{RELEASES}/{release}/sha256-{digest}")
+            checked_assets.add((release, digest))
     if reusable is not None:
         for files in records.values():
             for size, digest, release in files.values():
                 previous = reusable.setdefault(digest, (size, release))
                 require(previous[0] == size, "Conflicting reusable source size")
-    return set(records)
+    return set(records) if requested is None else requested.intersection(records)
 
 
 def published_entries(catalog, distribution="ubuntu"):
@@ -269,37 +282,79 @@ def published_entries(catalog, distribution="ubuntu"):
             yield entry
 
 
+def local_manifest(entry, root=Path(".")):
+    tag = entry["release_tag"]
+    pattern = (direct_tag_pattern(entry["distribution"]) if entry["scope"] == "installed-source-files"
+               else r"ubuntu-[0-9a-f]{12}")
+    require(re.fullmatch(pattern, tag), "Invalid local manifest identity")
+    relative = f"manifests/{tag}.tsv"
+    require(entry["manifest"] == relative, "Invalid local manifest path")
+    path = root / relative
+    require(path.is_file() and not path.is_symlink(), "Missing or unsafe local manifest")
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_METADATA + 1)
+    require(len(raw) <= MAX_METADATA and hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
+            "Local manifest mismatch")
+    return raw
+
+
+def retrieve_debian(wanted, output, *, prepared=None):
+    """Recover one exact identity from a trusted local preparation or public catalog."""
+    if prepared is None:
+        catalog = json.loads(Path("catalog.json").read_text())
+        matches = [entry for entry in published_entries(catalog, "debian")
+                   if wanted in parse_file_manifest(local_manifest(entry), distribution="debian")]
+        require(len(matches) == 1, "Expected exactly one published Debian source identity")
+        files = direct_records(matches[0])[wanted]
+    else:
+        plan = json.loads((prepared / "plan.json").read_text())
+        raw = (prepared / "source-files.tsv").read_bytes()
+        records = parse_file_manifest(raw, distribution="debian")
+        require(len(raw) <= MAX_METADATA and plan["distribution"] == "debian"
+                and plan["profile"] == "trixie-main"
+                and plan["release_tag"] == source_set_tag(records, distribution="debian")
+                and plan["manifest_sha256"] == hashlib.sha256(raw).hexdigest()
+                and wanted in records, "Invalid prepared Debian source identity")
+        files = records[wanted]
+    require(not output.exists() and not output.is_symlink(), "Output directory already exists")
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        dest = Path(tmp) / "verified"
+        dest.mkdir()
+        for name, (size, digest, release) in files.items():
+            if prepared is not None and release == plan["release_tag"]:
+                local = prepared / f"sha256-{digest}"
+                require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
+                        and sha(local) == digest, "Prepared source asset differs")
+                shutil.copyfile(local, dest / name)
+            else:
+                download(f"{RELEASES}/{release}/sha256-{digest}", dest / name, size, digest)
+        dsc = next(name for name in files if name.endswith(".dsc"))
+        verify_dsc(wanted, {name: data[:2] for name, data in files.items()}, dest / dsc)
+        dest.rename(output)
+    print("Verified Debian source files:", wanted, output)
+
+
 def discovery_catalog_pairs(requested, root=Path(".")):
     """Prefilter the trusted checkout; only public evidence can satisfy a request."""
     catalog = json.loads((root / "catalog.json").read_text())
     candidates = []
     for entry in published_entries(catalog):
-        tag = entry["release_tag"]
         direct = entry["scope"] == "installed-source-files"
-        pattern = r"ubuntu-files-[0-9a-f]{12}" if direct else r"ubuntu-[0-9a-f]{12}"
-        require(re.fullmatch(pattern, tag), "Invalid local manifest identity")
-        relative = f"manifests/{tag}.tsv"
-        require(entry["manifest"] == relative, "Invalid local manifest path")
-        path = root / relative
-        require(path.is_file() and not path.is_symlink(), "Missing or unsafe local manifest")
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_METADATA + 1)
-        require(len(raw) <= MAX_METADATA and hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"],
-                "Local manifest mismatch")
+        raw = local_manifest(entry, root)
         pairs = parse_file_manifest(raw) if direct else parse_pairs(raw)
         if not requested.isdisjoint(pairs):
             candidates.append(entry)
     return catalog_pairs({**catalog, "sets": candidates})
 
 
-def catalog_pairs(catalog=None, *, reusable=None, distribution="ubuntu"):
+def catalog_pairs(catalog=None, *, reusable=None, distribution="ubuntu", requested=None):
     if catalog is None:
         catalog = json.loads(Path("catalog.json").read_text())
     result = set()
     checked_assets = set()
     for entry in published_entries(catalog, distribution):
         if entry["scope"] == "installed-source-files":
-            result.update(direct_source_pairs(entry, checked_assets, reusable))
+            result.update(direct_source_pairs(entry, checked_assets, reusable, requested=requested))
             continue
         tag, archive = entry["release_tag"], entry["archive"]
         require(SAFE_FILE.fullmatch(tag) and SAFE_FILE.fullmatch(archive), "Invalid archive identity")
@@ -501,26 +556,40 @@ def parse_discovered(raw):
     return {pair(*row) for row in rows}
 
 
-def prepare(args):
+def requested_sources(args):
     distribution = args.distribution
     require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
-    require(distribution == "ubuntu" or args.package, "Debian preparation requires an explicit identity")
     require(bool(args.package) == bool(args.version), "Supply both package and version or neither")
     require(not args.snapshot or SNAPSHOT.fullmatch(args.snapshot), "Invalid snapshot timestamp")
-    require(not args.snapshot or args.package, "Snapshots require an explicit source identity")
+    require(not args.snapshot or args.package or (distribution == "debian" and args.pairs_json),
+            "Snapshots require explicit source identities")
     if args.package:
         require(not args.pairs_json, "Manual identity cannot be combined with discovered identities")
         requested = {pair(args.package, args.version)}
     else:
+        if distribution == "debian":
+            require(args.pairs_json, "Debian preparation requires explicit identities")
         requested = parse_discovered(args.pairs_json)
+        if distribution == "debian":
+            require(requested and len(requested) == len(json.loads(args.pairs_json)),
+                    "Debian batch must contain distinct exact identities")
+    return requested
+
+
+def prepare(args):
+    distribution = args.distribution
+    requested = requested_sources(args)
     if not requested:
         print("No missing identities detected")
         return
     reusable = {}
-    missing = requested - catalog_pairs(reusable=reusable, distribution=distribution)
+    selected = requested if distribution == "debian" else None
+    missing = requested - catalog_pairs(reusable=reusable, distribution=distribution, requested=selected)
     if not missing:
         print("All requested source identities already archived")
         return
+    if distribution == "debian":
+        require(missing == requested, "Mixed archived and missing Debian identities; reconcile the original batch")
     print("Missing:", sorted(missing))
     if args.dry_run:
         return
@@ -626,30 +695,30 @@ def releases(tag):
     return matches[0] if matches else None
 
 
-def release_assets(tag, out, names, origins):
+def release_assets(tag, out, expected, origins, *, existing, distribution="ubuntu"):
     """Use the returned release ID, including for drafts without a Git tag."""
-    existing = releases(tag)
+    direct_tag_pattern(distribution)
+    label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
+    body = (f"Exact source files authenticated against signed {label} indexes and .dsc hashes.\n"
+            + "\n".join(origins) + "\nThird-party licenses remain applicable.")
     if existing is None:
         existing = json.loads(command(
             "gh", "api", "--method", "POST", f"repos/{REPO}/releases",
             "-f", f"tag_name={tag}", "-f", f"target_commitish={os.environ['GITHUB_SHA']}",
-            "-f", f"name=Ubuntu source set {tag.removeprefix('ubuntu-')}",
+            "-f", f"name={label} source set {tag.removeprefix(distribution + '-')}",
             "-F", "draft=true", "-f", "make_latest=false",
-            "-f", "body=Exact source files authenticated against signed Ubuntu indexes and .dsc hashes.\n"
-            + "\n".join(origins) + "\nThird-party licenses remain applicable."))
+            "-f", f"body={body}"))
         require(existing["draft"] is True, "Expected a new draft")
     release_id = existing["id"]
     require(type(release_id) is int and release_id > 0
             and existing["tag_name"] == tag, "Unexpected release identity")
     print(f"Using release ID {release_id} for {tag}", flush=True)
     assets = {asset["name"]: asset for asset in existing["assets"]}
-    require(len(assets) == len(existing["assets"]) and set(assets).issubset(names),
+    require(len(assets) == len(existing["assets"]) and set(assets).issubset(expected),
             "Unexpected or duplicate existing release assets")
-    for name in names:
+    for name, (size, digest) in expected.items():
         local = out / name
         require(SAFE_FILE.fullmatch(name), "Unsafe asset name")
-        expected = "sha256:" + sha(local)
-        size = local.stat().st_size
         if name not in assets:
             require(existing["draft"], "Public release incomplete; manual review required")
             assets[name] = json.loads(command(
@@ -658,56 +727,156 @@ def release_assets(tag, out, names, origins):
                 "-H", "Content-Type: application/octet-stream", "--input", str(local)))
         asset = assets[name]
         require(asset["name"] == name and asset["state"] == "uploaded"
-                and asset["digest"] == expected and asset["size"] == size,
+                and asset["digest"] == "sha256:" + digest and asset["size"] == size,
                 "Release asset differs; never overwrite")
     if existing["draft"]:
+        # A retry may have uploaded the manifest before the description was updated.
+        refresh = distribution == "debian" and existing.get("body") != body
         actual = json.loads(command(
             "gh", "api", "--method", "PATCH", f"repos/{REPO}/releases/{release_id}",
-            "-F", "draft=false", "-f", "make_latest=false"))
+            "-F", "draft=false", "-f", "make_latest=false",
+            *(["-f", f"body={body}"] if refresh else [])))
         require(actual["id"] == release_id and actual["tag_name"] == tag
                 and actual["draft"] is False, "Release publication not confirmed")
 
 
-def publish(out):
+def recover_debian_manifest(tag, prepared, catalog, existing):
+    """Keep the original locators of an interrupted public release or draft."""
+    if existing["draft"]:
+        assets = [item for item in existing["assets"] if item["name"] == "source-files.tsv"]
+        require(len(assets) == 1, "Missing or ambiguous draft manifest")
+        asset = assets[0]
+        require(type(asset["id"]) is int and asset["id"] > 0 and asset["state"] == "uploaded"
+                and 0 < asset["size"] <= MAX_METADATA, "Invalid draft manifest")
+        raw = command("gh", "api", f"repos/{REPO}/releases/assets/{asset['id']}",
+                      "-H", "Accept: application/octet-stream").encode()
+        require(len(raw) == asset["size"] and "sha256:" + hashlib.sha256(raw).hexdigest() == asset["digest"],
+                "Draft manifest differs")
+    else:
+        raw = read(f"{RELEASES}/{tag}/source-files.tsv")
+    records = parse_file_manifest(raw, distribution="debian")
+    require(records.keys() == prepared.keys(), "Published source identities differ")
+    known = {entry["release_tag"]: entry for entry in published_entries(catalog, "debian")}
+    reused = {}
+    for identity, files in records.items():
+        expected = prepared[identity]
+        require(files.keys() == expected.keys(), "Published source filenames differ")
+        for name, (size, digest, release) in files.items():
+            require((size, digest) == expected[name][:2], "Published source file differs")
+            require(release == tag or release in known, "Unknown published source locator")
+            if release != tag:
+                if release not in reused:
+                    prior = direct_records(known[release])
+                    reused[release] = {data for row in prior.values() for data in row.values()}
+                require((size, digest, release) in reused[release], "Unverified published source locator")
+    return raw, records
+
+
+def verify_debian_approval(tag):
+    """Require the owner's decision and the earlier accepted scope in #6."""
+    def receipt(comment):
+        require(re.fullmatch(r"[1-9][0-9]*", comment), "Missing Debian approval in #6")
+        item = json.loads(read(f"https://api.github.com/repos/{REPO}/issues/comments/{comment}"))
+        require(str(item["id"]) == comment and item["user"]["id"] == 16572400
+                and item["issue_url"] == f"https://api.github.com/repos/{REPO}/issues/6",
+                "Debian approval must be recorded by the owner in #6")
+        return item["body"].splitlines()
+
+    approval = os.environ.get("DEBIAN_APPROVAL", "")
+    lines = receipt(approval)
+    reviews = [line.removeprefix("Scope review: ") for line in lines if line.startswith("Scope review: ")]
+    require(f"Approve Debian source publication: {tag}" in lines and len(reviews) == 1
+            and re.fullmatch(r"[1-9][0-9]*", reviews[0]) and int(reviews[0]) < int(approval),
+            "Debian approval must reference a prior scope review for this set")
+    scope = receipt(reviews[0])
+    evidence = [re.fullmatch(r"Consumer obligation: https://github.com/eXPerience83/"
+                             r"([a-zA-Z0-9_-]+)/issues/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)", line)
+                for line in scope if line.startswith("Consumer obligation: ")]
+    require(f"Independent acceptance: {tag}" in scope and len(evidence) == 1 and evidence[0],
+            "Debian approval lacks independent acceptance or a consumer obligation")
+    repo, issue, comment = evidence[0].groups()
+    base = f"https://api.github.com/repos/eXPerience83/{repo}/issues"
+    source = json.loads(read(f"{base}/comments/{comment}"))
+    require(str(source["id"]) == comment and source["issue_url"] == f"{base}/{issue}"
+            and source["body"].strip(), "Debian approval has invalid consumer evidence")
+
+
+def publish(out, *, distribution="ubuntu"):
+    direct_tag_pattern(distribution)
     require(os.environ.get("GITHUB_REPOSITORY", "").lower() == REPO.lower()
             and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong publication repository/ref")
+    if distribution == "debian":
+        require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                and os.environ.get("GITHUB_ACTOR_ID") == "16572400",
+                "Debian publication requires explicit owner dispatch")
     plan = json.loads((out / "plan.json").read_text())
     tag = plan["release_tag"]
     manifest = out / "source-files.tsv"
     raw = manifest.read_bytes()
     require(len(raw) <= MAX_METADATA, "Direct source manifest too large")
-    records = parse_file_manifest(raw)
-    require(tag == source_set_tag(records) and len(records) <= MAX_PAIRS
-            and plan["distribution"] == "ubuntu" and plan["scope"] == "installed-source-files"
+    records = parse_file_manifest(raw, distribution=distribution)
+    require(tag == source_set_tag(records, distribution=distribution) and len(records) <= MAX_PAIRS
+            and plan["distribution"] == distribution and plan["scope"] == "installed-source-files"
+            and (distribution != "debian" or
+                 plan.get("profile") == "trixie-main")
             and plan["state"] == "published" and plan["manifest_sha256"] == sha(manifest)
             and plan["manifest"] == f"manifests/{tag}.tsv", "Invalid prepared release identity")
     require(sum(size for files in records.values() for size, _, _ in files.values()) <= MAX_ARCHIVE,
             "Source batch exceeds publication size limit")
+    catalog = json.loads(Path("catalog.json").read_text())
+    if any(entry["release_tag"] == tag for entry in catalog["sets"]):
+        raise ValueError("Catalog changed since prepare; run again")
+    if distribution == "debian":
+        verify_debian_approval(tag)
+    existing = releases(tag)
+    if existing is not None:
+        require(existing["tag_name"] == tag and type(existing["draft"]) is bool,
+                "Unexpected release identity")
+    uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
+    resume = distribution == "debian" and bool(uploaded)
+    public = existing is not None and not existing["draft"]
+    if resume:
+        prepared = records
+        raw, records = recover_debian_manifest(tag, prepared, catalog, existing)
+        plan["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        if not public:
+            # Only re-stage originals missing from an interrupted draft. A later
+            # preparation may have omitted them after a verified catalog reuse.
+            for identity, files in records.items():
+                for name, (size, digest, release) in files.items():
+                    asset = f"sha256-{digest}"
+                    local = out / asset
+                    if release == tag and asset not in uploaded and not local.exists():
+                        prior = prepared[identity][name][2]
+                        require(prior != tag, "Missing prepared source asset")
+                        download(f"{RELEASES}/{prior}/{asset}", local, size, digest)
     locators = {(release, digest): size for files in records.values()
                 for size, digest, release in files.values()}
-    names = ["source-files.tsv"]
+    expected = {"source-files.tsv": (len(raw), plan["manifest_sha256"])}
     for (release, digest), size in sorted(locators.items()):
         if release == tag:
             name = f"sha256-{digest}"
             local = out / name
-            require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
-                    and sha(local) == digest, "Prepared source asset differs")
-            names.append(name)
-    catalog = json.loads(Path("catalog.json").read_text())
-    if any(entry["release_tag"] == tag for entry in catalog["sets"]):
-        raise ValueError("Catalog changed since prepare; run again")
+            if not (resume and (public or name in uploaded)):
+                require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
+                        and sha(local) == digest, "Prepared source asset differs")
+            expected[name] = (size, digest)
+        elif distribution == "debian" and not public:
+            # Validate an existing public asset before linking it in a new release.
+            download(f"{RELEASES}/{release}/sha256-{digest}", None, size, digest)
     directions = ["Download each file for the required exact version, saving it under its native name.",
                   "Verify SHA-256 against source-files.tsv, then use dpkg-source -x on the .dsc."]
     for (n, v), files in sorted(records.items()):
         directions.append(f"\n### {n} {v}")
         for name, (_, digest, release) in sorted(files.items()):
             directions.append(f"- [{name}]({RELEASES}/{release}/sha256-{digest})")
-    release_assets(tag, out, tuple(names), plan["origins"] + directions)
+    release_assets(tag, out, expected, plan["origins"] + directions,
+                   existing=existing, distribution=distribution)
     # Verify each distinct public asset once, including reused originals.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         download(f"{RELEASES}/{tag}/source-files.tsv", None,
-                 manifest.stat().st_size, sha(manifest))
+                 len(raw), plan["manifest_sha256"])
         # Only .dsc bytes are needed after streaming hash verification.
         descriptors = {(release, digest) for files in records.values()
                        for name, (_, digest, release) in files.items() if name.endswith(".dsc")}
@@ -721,14 +890,16 @@ def publish(out):
                        root / f"{release}-{digest}", native_name=dsc)
     plan.pop("origins")
     plan["public_download_verified_on"] = datetime.now(timezone.utc).date().isoformat()
-    plan["verification_scope"] = "GitHub Actions anonymous SHA-256 verification of manifest and all distinct native source assets; signed Ubuntu indexes and .dsc component hashes"
+    label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
+    plan["verification_scope"] = (f"GitHub Actions anonymous SHA-256 verification of manifest and all distinct "
+                                  f"native source assets; signed {label} indexes and .dsc component hashes")
     catalog["sets"].append(plan)
     Path(plan["manifest"]).write_bytes(raw)
     Path("catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
     command("git", "config", "user.name", "github-actions[bot]")
     command("git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
     command("git", "add", "--", "catalog.json", plan["manifest"])
-    command("git", "commit", "-m", f"Archive verified Ubuntu source set {tag}")
+    command("git", "commit", "-m", f"Archive verified {label} source set {tag}")
     # Non-forced push: concurrent changes are never overwritten.
     command("gh", "auth", "setup-git", "--hostname", "github.com")
     command("git", "push", "origin", "HEAD:refs/heads/main")
@@ -737,7 +908,8 @@ def publish(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "publish", "probe", "probe-source", "audit-catalog", "report-storage"))
+    parser.add_argument("mode", choices=("prepare", "publish", "probe", "probe-source",
+                                         "audit-catalog", "report-storage", "retrieve-debian"))
     parser.add_argument("--package", default="")
     parser.add_argument("--version", default="")
     parser.add_argument("--pairs-json", default="")
@@ -748,12 +920,16 @@ def main():
     parser.add_argument("--component", choices=("", *COMPONENTS), default="")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--prepared", type=Path, help="Local Debian preparation for retrieve-debian")
     args = parser.parse_args()
-    if args.mode not in ("probe-source", "prepare") and (args.distribution != "ubuntu"
-            or args.keyring is not None or args.pocket in DEBIAN_POCKETS):
-        parser.error("Debian publication/discovery remains disabled")
-    if args.distribution == "debian" and args.mode == "prepare" and not args.package:
-        parser.error("Debian preparation requires an explicit package/version")
+    if args.prepared is not None and args.mode != "retrieve-debian":
+        parser.error("--prepared is only for retrieve-debian")
+    if args.mode in ("probe", "audit-catalog") and args.distribution != "ubuntu":
+        parser.error("Automatic discovery remains Ubuntu-only; audit covers both distributions")
+    if args.mode not in ("probe-source", "prepare") and args.keyring is not None:
+        parser.error("Keyring is for local acquisition only")
+    if args.distribution == "debian" and args.mode == "prepare" and not (args.package or args.pairs_json):
+        parser.error("Debian preparation requires explicit package/version or batch")
     if args.mode == "probe":
         found = discover(os.environ.get("DISCOVERY_TOKEN", ""))
         found = sorted(found - discovery_catalog_pairs(found)) if found else []
@@ -778,12 +954,17 @@ def main():
                                   distribution=args.distribution, keyring=args.keyring)
             files = source_files(wanted, env, distribution=args.distribution)
             print("Authenticated source record:", wanted, sorted(files), sum(s for s, _ in files.values()))
+    elif args.mode == "retrieve-debian":
+        require(args.distribution == "debian" and args.output is not None
+                and not (args.pairs_json or args.snapshot or args.pocket or args.component or args.dry_run),
+                "Supply one exact Debian identity and a new output directory")
+        retrieve_debian(pair(args.package, args.version), args.output, prepared=args.prepared)
     elif args.mode == "prepare":
         require(args.output is not None, "Missing output")
         prepare(args)
     else:
         require(args.output is not None, "Missing output")
-        publish(args.output)
+        publish(args.output, distribution=args.distribution)
 
 
 if __name__ == "__main__":

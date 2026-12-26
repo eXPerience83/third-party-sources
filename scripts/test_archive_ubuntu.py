@@ -119,6 +119,47 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 a.catalog_pairs(catalog, distribution="debian")
 
+    def test_debian_preparation_uses_local_manifest_for_unrelated_older_set(self):
+        tag = a.source_set_tag({("demo", "1")}, distribution="debian")
+        raw = (f"demo\t1\tdemo.dsc\t20\t{'1' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t100\t{'2' * 64}\t{tag}\n").encode()
+        row = {"distribution": "debian", "profile": "trixie-main",
+               "scope": "installed-source-files", "state": "published",
+               "release_tag": tag, "public_download_verified_on": "2026-12-08",
+               "manifest": f"manifests/{tag}.tsv", "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        catalog = {"schema_version": 1, "sets": [row]}
+        with patch.object(a, "local_manifest", return_value=raw), \
+             patch.object(a, "read", side_effect=OSError("unavailable")) as read, \
+             patch.object(a, "public_asset") as head:
+            reusable = {}
+            self.assertEqual(a.catalog_pairs(catalog, distribution="debian", reusable=reusable,
+                                             requested={("demo", "2")}), set())
+            self.assertEqual(reusable["2" * 64], (100, tag))
+            read.assert_not_called()
+            head.assert_not_called()
+            with self.assertRaises(OSError):
+                a.catalog_pairs(catalog, distribution="debian", reusable={}, requested={("demo", "1")})
+
+    def test_debian_preparation_probes_only_requested_files_in_shared_manifest(self):
+        wanted = {("demo", "1")}
+        tag = a.source_set_tag(wanted | {("other", "1")}, distribution="debian")
+        raw = (f"demo\t1\tdemo.dsc\t20\t{'1' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t100\t{'2' * 64}\t{tag}\n"
+               f"other\t1\tother.dsc\t20\t{'3' * 64}\t{tag}\n"
+               f"other\t1\tother.tar.gz\t100\t{'4' * 64}\t{tag}\n").encode()
+        entry = {"distribution": "debian", "profile": "trixie-main", "release_tag": tag,
+                 "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        reusable = {}
+        with patch.object(a, "local_manifest", return_value=raw), \
+             patch.object(a, "read", return_value=raw), patch.object(a, "public_asset") as probe:
+            self.assertEqual(a.direct_source_pairs(entry, set(), reusable, requested=wanted), wanted)
+            self.assertEqual(probe.call_args_list, [
+                call(f"{a.RELEASES}/{tag}/sha256-{digest * 64}") for digest in "12"])
+            self.assertEqual(reusable["4" * 64], (100, tag))
+            probe.side_effect = OSError("Unreachable requested file")
+            with self.assertRaisesRegex(OSError, "Unreachable requested file"):
+                a.direct_source_pairs(entry, set(), requested=wanted)
+
     def test_catalog_mixed_legacy_and_direct_scope(self):
         raw = b"demo\t1.0-1\n"
         legacy = {"distribution": "ubuntu", "scope": "installed-source-pairs",
@@ -132,7 +173,7 @@ class ArchiveTests(unittest.TestCase):
                 legacy, direct, {**direct, "state": "staged"}]}),
                 {("demo", "1.0-1"), ("demo", "1.0-2")})
             head.assert_called_once_with(f"{a.RELEASES}/old/sources.tar")
-            files.assert_called_once_with(direct, set(), None)
+            files.assert_called_once_with(direct, set(), None, requested=None)
 
     def test_discovery_prefilters_local_manifests_but_requires_public_evidence(self):
         old = "ubuntu-" + "a" * 12
@@ -525,7 +566,7 @@ class ArchiveTests(unittest.TestCase):
                  patch.object(a, "command", side_effect=[json.dumps(draft), json.dumps(asset),
                                                         json.dumps(published)]) as call, \
                  patch.dict(os.environ, {"GITHUB_SHA": "a" * 40}):
-                a.release_assets(tag, out, (local.name,), [])
+                a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))}, [], existing=a.releases(tag))
                 lookup.assert_called_once_with(tag)
                 self.assertIn("/releases/123/assets?name=source-pairs.tsv", call.call_args_list[1].args[4])
                 self.assertIn(f"repos/{a.REPO}/releases/123", call.call_args_list[2].args)
@@ -541,14 +582,66 @@ class ArchiveTests(unittest.TestCase):
             draft = {"id": 123, "tag_name": tag, "draft": True, "assets": [asset]}
             with patch.object(a, "releases", return_value=draft), \
                  patch.object(a, "command", return_value=json.dumps({**draft, "draft": False})) as call:
-                a.release_assets(tag, out, (local.name,), [])
+                a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))}, [], existing=a.releases(tag))
                 call.assert_called_once()
                 self.assertIn("PATCH", call.call_args.args)
-            asset["digest"] = "sha256:" + "0" * 64
-            with patch.object(a, "releases", return_value=draft), patch.object(a, "command") as call:
+            for change in ({"digest": "sha256:" + "0" * 64}, {"size": asset["size"] + 1}):
+                bad = {**draft, "assets": [{**asset, **change}]}
+                with self.subTest(change=change), patch.object(a, "command") as call:
+                    with self.assertRaisesRegex(ValueError, "Release asset differs"):
+                        a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))}, [], existing=bad)
+                    call.assert_not_called()
+
+    def test_debian_draft_publishes_current_reuse_locator(self):
+        tag = a.source_set_tag({("demo", "1")}, distribution="debian")
+        other = a.source_set_tag({("demo", "2")}, distribution="debian")
+        old_url = f"{a.RELEASES}/{tag}/sha256-{'a' * 64}"
+        new_url = f"{a.RELEASES}/{other}/sha256-{'a' * 64}"
+        draft = {"id": 123, "tag_name": tag, "draft": True, "assets": [], "body": old_url}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            local = out / "source-files.tsv"
+            local.write_bytes(b"manifest")
+            asset = {"name": local.name, "state": "uploaded", "size": local.stat().st_size,
+                     "digest": "sha256:" + a.sha(local)}
+            for assets in ([], [asset]):
+                # The first attempt may have uploaded the manifest before stopping.
+                prior = {**draft, "assets": assets}
+                responses = [] if assets else [json.dumps(asset)]
+                responses.append(json.dumps({**draft, "draft": False}))
+                with self.subTest(assets=assets), patch.object(a, "command", side_effect=responses) as cmd:
+                    a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))},
+                                     [new_url], existing=prior, distribution="debian")
+                    args = cmd.call_args.args
+                    self.assertIn("PATCH", args)
+                    self.assertIn(new_url, "\n".join(args))
+                    self.assertNotIn(old_url, "\n".join(args))
+
+    def test_debian_batch_requires_explicit_distinct_bounded_identities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = a.argparse.Namespace(package="", version="", snapshot="", pocket="",
+                                        component="", pairs_json="", dry_run=True,
+                                        output=Path(tmp) / "prepared", distribution="debian", keyring=None)
+            for raw in ("", "[]", '[["demo","1"],["demo","1"]]',
+                        json.dumps([["demo", str(i)] for i in range(a.MAX_PAIRS + 1)]),
+                        '[["demo","*"]]'):
+                args.pairs_json = raw
+                with self.subTest(raw=raw), patch.object(a, "catalog_pairs") as catalog:
+                    with self.assertRaises((ValueError, json.JSONDecodeError)):
+                        a.prepare(args)
+                    catalog.assert_not_called()
+            args.pairs_json = '[["demo","1"],["other","2"]]'
+            args.snapshot = "20261204T080500Z"
+            with patch.object(a, "catalog_pairs", return_value=set()), patch.object(
+                    a, "apt_environment") as apt:
+                a.prepare(args)
+                apt.assert_not_called()
+            self.assertFalse(args.output.exists())
+            args.package, args.version = "demo", "1"
+            with patch.object(a, "catalog_pairs") as catalog:
                 with self.assertRaises(ValueError):
-                    a.release_assets(tag, out, (local.name,), [])
-                call.assert_not_called()
+                    a.prepare(args)
+                catalog.assert_not_called()
 
     def test_debian_prepare_is_local_and_profile_scoped(self):
         original = b"original"
@@ -593,16 +686,23 @@ class ArchiveTests(unittest.TestCase):
                     a.publish(out)
                 release.assert_not_called()
 
-    def test_prepare_batch_updates_once_and_reuses_original(self):
+    @patch.object(a, "releases", return_value=None)
+    @patch.object(a, "verify_debian_approval")
+    def test_prepare_batch_updates_once_and_reuses_original(self, _approval, _lookup):
+        for distribution in ("ubuntu", "debian"):
+            with self.subTest(distribution=distribution):
+                self.check_prepare_batch(distribution)
+
+    def check_prepare_batch(self, distribution):
         identities = {("demo", "1.0-1"), ("demo", "1.0-2")}
         original = b"original source"
         digest = hashlib.sha256(original).hexdigest()
-        old = "ubuntu-files-" + "a" * 12
+        old = ("ubuntu-files-" if distribution == "ubuntu" else "debian-trixie-files-") + "a" * 12
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "prepared"
             args = a.argparse.Namespace(package="", version="", snapshot="", pocket="",
                                         component="", pairs_json=json.dumps(sorted(identities)),
-                                        dry_run=False, output=out, distribution="ubuntu", keyring=None)
+                                        dry_run=False, output=out, distribution=distribution, keyring=None)
             def apt_environment(scratch, *args, **kwargs):
                 (scratch / "sources.list").write_text("deb-src https://archive.ubuntu.com/ubuntu resolute main\n")
                 return {"APT_CONFIG": str(scratch / "apt.conf")}
@@ -615,7 +715,7 @@ class ArchiveTests(unittest.TestCase):
                 (output / f"demo_{wanted[1]}.dsc").write_bytes(dsc)
                 return {"demo_1.0.orig.tar.gz": (len(original), digest),
                         f"demo_{wanted[1]}.dsc": (len(dsc), hashlib.sha256(dsc).hexdigest())}
-            def catalog(*args, reusable=None, distribution="ubuntu"):
+            def catalog(*args, reusable=None, distribution="ubuntu", requested=None):
                 reusable[digest] = (len(original), old)
                 return set()
             with patch.object(a, "catalog_pairs", side_effect=catalog), patch.object(
@@ -627,7 +727,7 @@ class ArchiveTests(unittest.TestCase):
                 self.assertEqual(get.call_count, 2)
                 self.assertEqual(get.call_args_list[0].args[2], get.call_args_list[1].args[2])
                 self.assertLess(get.call_args_list[1].args[3], get.call_args_list[0].args[3])
-            records = a.parse_file_manifest((out / "source-files.tsv").read_bytes())
+            records = a.parse_file_manifest((out / "source-files.tsv").read_bytes(), distribution=distribution)
             self.assertEqual(set(records), identities)
             self.assertTrue(all(files["demo_1.0.orig.tar.gz"] == (len(original), digest, old)
                                 for files in records.values()))
@@ -635,13 +735,54 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(len(list(out.glob("sha256-*"))), 2)
             plan = json.loads((out / "plan.json").read_text())
             self.assertEqual(plan["manifest_sha256"], a.sha(out / "source-files.tsv"))
-            self.assertEqual(plan["release_tag"], a.source_set_tag(identities))
+            self.assertEqual(plan["release_tag"], a.source_set_tag(identities, distribution=distribution))
             self.assertEqual(plan["scope"], "installed-source-files")
 
-    def test_publish_requires_exact_anonymous_files_and_dsc_closure(self):
+            # Exercise the actual common writer on a batch, including a reused
+            # original shared by two descriptors. All remote operations mocked.
+            root = Path(tmp)
+            (root / "manifests").mkdir()
+            (root / "catalog.json").write_text('{"schema_version":1,"sets":[]}')
+            def public_download(url, dest, size, wanted_digest):
+                filename = url.rsplit("/", 1)[1]
+                data = original if filename == f"sha256-{digest}" else (out / filename).read_bytes()
+                self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (size, wanted_digest))
+                if dest is not None:
+                    dest.write_bytes(data)
+            cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main",
+                                              "GITHUB_EVENT_NAME": "workflow_dispatch",
+                                              "GITHUB_ACTOR_ID": "16572400"}), patch.object(
+                        a, "release_assets") as release, patch.object(
+                        a, "download", side_effect=public_download) as fetch, patch.object(a, "command"), \
+                     patch.object(a, "public_asset") as probe:
+                    a.publish(out, distribution=distribution)
+                    self.assertEqual(fetch.call_count, 5 if distribution == "debian" else 4)
+                    probe.assert_not_called()
+                    self.assertEqual(len(release.call_args.args[2]), 3)
+                    self.assertEqual(release.call_args.kwargs["distribution"], distribution)
+                    admitted = json.loads((root / "catalog.json").read_text())["sets"][0]
+                    self.assertEqual(admitted["distribution"], distribution)
+                    self.assertEqual(admitted["release_tag"], plan["release_tag"])
+                    self.assertEqual((root / admitted["manifest"]).read_bytes(),
+                                     (out / "source-files.tsv").read_bytes())
+            finally:
+                os.chdir(cwd)
+
+    @patch.object(a, "releases", return_value=None)
+    @patch.object(a, "verify_debian_approval")
+    def test_publish_requires_exact_anonymous_files_and_dsc_closure(self, _approval, _lookup):
+        for distribution in ("ubuntu", "debian"):
+            with self.subTest(distribution=distribution):
+                self.check_publication(distribution)
+
+    def check_publication(self, distribution):
         wanted = ("demo", "1.0-2")
-        tag = a.source_set_tag({wanted})
-        old = "ubuntu-files-" + "a" * 12
+        tag = a.source_set_tag({wanted}, distribution=distribution)
+        prefix = "ubuntu-files-" if distribution == "ubuntu" else "debian-trixie-files-"
+        old = prefix + "a" * 12
         orig = b"original"
         h = hashlib.sha256(orig).hexdigest()
         dsc = (f"Source: demo\nVersion: 1.0-2\nChecksums-Sha256:\n {h} {len(orig)} demo.orig.tar.gz\n").encode()
@@ -657,7 +798,8 @@ class ArchiveTests(unittest.TestCase):
             (out / "source-files.tsv").write_bytes(raw)
             (out / f"sha256-{d}").write_bytes(dsc)
             (out / "plan.json").write_text(json.dumps({
-                "distribution": "ubuntu", "scope": "installed-source-files", "state": "published",
+                "distribution": distribution, "scope": "installed-source-files", "state": "published",
+                **({"profile": "trixie-main"} if distribution == "debian" else {}),
                 "manifest": f"manifests/{tag}.tsv", "release_tag": tag,
                 "manifest_sha256": hashlib.sha256(raw).hexdigest(), "origins": []}))
             def download(url, dest, size, digest):
@@ -668,11 +810,49 @@ class ArchiveTests(unittest.TestCase):
             cwd = Path.cwd()
             try:
                 os.chdir(root)
-                with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main"}):
+                if distribution == "debian":
+                    for event, actor in (("schedule", "16572400"), ("workflow_dispatch", "99")):
+                        with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
+                                "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event,
+                                "GITHUB_ACTOR_ID": actor}), patch.object(a, "release_assets") as release:
+                            with self.assertRaisesRegex(ValueError, "explicit owner dispatch"):
+                                a.publish(out, distribution=distribution)
+                            release.assert_not_called()
+                    with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
+                            "GITHUB_REF": "refs/heads/feature", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                            "GITHUB_ACTOR_ID": "16572400"}), patch.object(a, "release_assets") as release:
+                        with self.assertRaisesRegex(ValueError, "Wrong publication repository/ref"):
+                            a.publish(out, distribution=distribution)
+                        release.assert_not_called()
+                    with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
+                            "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                            "GITHUB_ACTOR_ID": "16572400"}), patch.object(a, "release_assets") as release:
+                        path = out / "plan.json"
+                        saved = path.read_text()
+                        invalid = json.loads(saved)
+                        invalid["profile"] = "bookworm-main"
+                        path.write_text(json.dumps(invalid))
+                        try:
+                            with self.assertRaisesRegex(ValueError, "Invalid prepared release identity"):
+                                a.publish(out, distribution=distribution)
+                            release.assert_not_called()
+                        finally:
+                            path.write_text(saved)
+                with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main",
+                                             "GITHUB_EVENT_NAME": "workflow_dispatch",
+                                             "GITHUB_ACTOR_ID": "16572400"}):
+                    if distribution == "debian":
+                        corrupt = io.BytesIO(b"x" * len(orig))
+                        corrupt.geturl = lambda: f"{a.RELEASES}/{old}/sha256-{h}"
+                        with patch.object(a, "release_assets") as release, patch.object(
+                                a, "urlopen", return_value=corrupt):
+                            with self.assertRaisesRegex(ValueError, "Download mismatch"):
+                                a.publish(out, distribution=distribution)
+                            release.assert_not_called()
                     with patch.object(a, "release_assets") as release, patch.object(
                             a, "download", side_effect=OSError("public file missing")), patch.object(a, "command") as cmd:
                         with self.assertRaises(OSError):
-                            a.publish(out)
+                            a.publish(out, distribution=distribution)
                         cmd.assert_not_called()
                         self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"], [])
                     # Correct public bytes alone do not prove the .dsc component closure.
@@ -697,7 +877,7 @@ class ArchiveTests(unittest.TestCase):
                     with patch.object(a, "release_assets"), patch.object(
                             a, "download", side_effect=download_bad_manifest), patch.object(a, "command") as cmd:
                         with self.assertRaisesRegex(ValueError, "component hashes differ"):
-                            a.publish(out)
+                            a.publish(out, distribution=distribution)
                         cmd.assert_not_called()
                         self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"], [])
                         self.assertFalse((root / f"manifests/{tag}.tsv").exists())
@@ -705,15 +885,203 @@ class ArchiveTests(unittest.TestCase):
                     plan_path.write_text(saved_plan)
                     with patch.object(a, "release_assets") as release, patch.object(
                             a, "download", side_effect=download) as fetch, patch.object(a, "command"):
-                        a.publish(out)
+                        a.publish(out, distribution=distribution)
                         self.assertEqual(set(release.call_args.args[2]), {"source-files.tsv", f"sha256-{d}"})
-                        self.assertEqual(fetch.call_count, 3)
+                        self.assertEqual(release.call_args.kwargs["distribution"], distribution)
+                        self.assertEqual(fetch.call_count, 4 if distribution == "debian" else 3)
+                        if distribution == "debian":
+                            self.assertEqual(fetch.call_args_list[0],
+                                             call(f"{a.RELEASES}/{old}/sha256-{h}", None, len(orig), h))
+                            self.assertEqual(fetch.call_args_list.count(fetch.call_args_list[0]), 2)
                         destinations = {c.args[0]: c.args[1] for c in fetch.call_args_list}
                         self.assertIsNone(destinations[f"{a.RELEASES}/{old}/sha256-{h}"])
                         self.assertIsNone(destinations[f"{a.RELEASES}/{tag}/source-files.tsv"])
                         self.assertIsNotNone(destinations[f"{a.RELEASES}/{tag}/sha256-{d}"])
                         self.assertEqual((root / f"manifests/{tag}.tsv").read_bytes(), raw)
-                        self.assertEqual(json.loads((root / "catalog.json").read_text())["sets"][0]["release_tag"], tag)
+                        admitted = json.loads((root / "catalog.json").read_text())["sets"][0]
+                        self.assertEqual(admitted["release_tag"], tag)
+                        self.assertEqual(admitted["distribution"], distribution)
+            finally:
+                os.chdir(cwd)
+
+    def test_debian_approval_is_bound_to_the_owner_issue_and_exact_set(self):
+        tag = a.source_set_tag({("demo", "1")}, distribution="debian")
+        receipt = {"id": 123, "user": {"id": 16572400},
+                   "issue_url": f"https://api.github.com/repos/{a.REPO}/issues/6",
+                   "body": f"Approve Debian source publication: {tag}\nScope review: 122"}
+        scope = {**receipt, "id": 122, "body": f"Independent acceptance: {tag}\n"
+                 "Consumer obligation: https://github.com/eXPerience83/news-bulletin-playlist/issues/738#issuecomment-99"}
+        consumer = {"id": 99, "issue_url": "https://api.github.com/repos/eXPerience83/news-bulletin-playlist/issues/738",
+                    "body": "Evidence for the distributed demo binary"}
+        with patch.dict(os.environ, {"DEBIAN_APPROVAL": "123"}), patch.object(a, "read") as read:
+            read.side_effect = map(lambda obj: json.dumps(obj).encode(), [receipt, scope, consumer])
+            a.verify_debian_approval(tag)
+            self.assertEqual(read.call_count, 3)
+            for change in ({"user": {"id": 1}}, {"id": 124}, {"issue_url": "https://example.test/6"},
+                           {"body": f"Approve Debian source publication: {tag}"},
+                           {"body": "Approve Debian source publication: another-set\nScope review: 122"},
+                           {"body": f"Approve Debian source publication: {tag}\nScope review: 123"}):
+                read.side_effect = [json.dumps({**receipt, **change}).encode()]
+                with self.assertRaisesRegex(ValueError, "Debian approval"):
+                    a.verify_debian_approval(tag)
+            for invalid in ([{**scope, "body": f"Independent acceptance: {tag}"}],
+                            [{**scope, "body": scope["body"].replace(tag, "another-set")}],
+                            [{**scope, "user": {"id": 1}}],
+                            [scope, {**consumer, "issue_url": "https://example.test/738"}],
+                            [scope, {**consumer, "body": ""}]):
+                read.side_effect = [json.dumps(obj).encode() for obj in [receipt, *invalid]]
+                with self.assertRaisesRegex(ValueError, "Debian approval"):
+                    a.verify_debian_approval(tag)
+        with patch.dict(os.environ, {"DEBIAN_APPROVAL": ""}), patch.object(a, "read") as read:
+            with self.assertRaisesRegex(ValueError, "Missing Debian approval"):
+                a.verify_debian_approval(tag)
+            read.assert_not_called()
+
+    @patch.object(a, "verify_debian_approval")
+    def test_resume_debian_after_reuse_map_changes(self, approval):
+        class Response(io.BytesIO):
+            def geturl(self):
+                return "https://example.test/asset"
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        original = b"shared original"
+        h = digest(original)
+        files = {}
+        releases = {}
+        tags = {v: a.source_set_tag({("demo", v)}, distribution="debian") for v in ("1", "2")}
+
+        def prepare(version, locator):
+            tag = tags[version]
+            dsc = (f"Source: demo\nVersion: {version}\nChecksums-Sha256:\n"
+                   f" {h} {len(original)} demo.orig.tar.gz\n").encode()
+            raw = (f"demo\t{version}\tdemo.dsc\t{len(dsc)}\t{digest(dsc)}\t{tag}\n"
+                   f"demo\t{version}\tdemo.orig.tar.gz\t{len(original)}\t{h}\t{locator}\n").encode()
+            out = root / f"prepared-{version}-{locator}"
+            out.mkdir()
+            (out / "source-files.tsv").write_bytes(raw)
+            (out / f"sha256-{digest(dsc)}").write_bytes(dsc)
+            if locator == tag:
+                (out / f"sha256-{h}").write_bytes(original)
+            plan = {"distribution": "debian", "profile": "trixie-main", "state": "published",
+                    "scope": "installed-source-files", "release_tag": tag, "origins": [],
+                    "manifest": f"manifests/{tag}.tsv", "manifest_sha256": digest(raw)}
+            (out / "plan.json").write_text(json.dumps(plan))
+            return out
+
+        def public(out, tag):
+            assets = []
+            for item in out.iterdir():
+                if item.name != "plan.json":
+                    data = files[f"{a.RELEASES}/{tag}/{item.name}"] = item.read_bytes()
+                    assets.append({"name": item.name, "size": len(data), "state": "uploaded",
+                                   "digest": "sha256:" + digest(data)})
+            releases[tag] = {"id": len(releases) + 1, "draft": False, "tag_name": tag, "assets": assets}
+
+        def fetch(req, **kwargs):
+            self.assertIsNone(req.get_header("Authorization"))
+            return Response(files[req.full_url])
+
+        cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "manifests").mkdir()
+            (root / "catalog.json").write_text('{"schema_version":1,"sets":[]}')
+            env = {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main",
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR_ID": "16572400"}
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, env), patch.object(a, "releases", side_effect=releases.get), \
+                     patch.object(a, "urlopen", side_effect=fetch), patch.object(a, "command") as cmd:
+                    first = prepare("1", tags["1"])
+                    public(first, tags["1"])
+                    url = f"{a.RELEASES}/{tags['1']}/sha256-{h}"
+                    files[url] = b"bad"
+                    with self.assertRaisesRegex(ValueError, "Download mismatch"):
+                        a.publish(first, distribution="debian")
+                    cmd.assert_not_called()
+                    files[url] = original
+                    second = prepare("2", tags["2"])
+                    public(second, tags["2"])
+                    a.publish(second, distribution="debian")
+                    cmd.reset_mock()
+                    retry = prepare("1", tags["2"])
+                    self.assertFalse((retry / f"sha256-{h}").exists())
+                    raw = (first / "source-files.tsv").read_bytes()
+                    manifest = f"{a.RELEASES}/{tags['1']}/source-files.tsv"
+                    local = root / "local"
+                    a.retrieve_debian(("demo", "1"), local, prepared=retry)
+                    self.assertEqual((local / "demo.orig.tar.gz").read_bytes(), original)
+                    self.assertTrue((local / "demo.dsc").is_file())
+                    # The partial draft has its manifest and descriptor but no original.
+                    published = releases[tags["1"]]
+                    draft = {**published, "draft": True,
+                             "assets": [{**asset, "id": 123} for asset in published["assets"]
+                                        if asset["name"] != f"sha256-{h}"]}
+                    releases[tags["1"]] = draft
+                    with patch.object(a, "release_assets") as release:
+                        cmd.return_value = raw.decode() + "bad"
+                        with self.assertRaisesRegex(ValueError, "Draft manifest differs"):
+                            a.publish(retry, distribution="debian")
+                        release.assert_not_called()
+                        cmd.return_value = raw.decode()
+                        with patch.object(a, "download", wraps=a.download) as download:
+                            a.publish(retry, distribution="debian")
+                        self.assertEqual(download.call_args_list[0].args[0],
+                                         f"{a.RELEASES}/{tags['2']}/sha256-{h}")
+                        self.assertEqual((retry / f"sha256-{h}").read_bytes(), original)
+                        self.assertEqual(release.call_args.args[2]["source-files.tsv"], (len(raw), digest(raw)))
+                    # Restore the pre-admission catalog for the public retry.
+                    catalog = json.loads((root / "catalog.json").read_text())
+                    catalog["sets"].pop()
+                    (root / "catalog.json").write_text(json.dumps(catalog))
+                    (root / "manifests" / f"{tags['1']}.tsv").unlink()
+                    (retry / f"sha256-{h}").unlink()
+                    releases[tags["1"]] = published
+                    cmd.reset_mock()
+                    for changed in (raw.replace(b"demo\t1", b"demo\t3"), raw.replace(h.encode(), b"0" * 64),
+                                    raw.replace(tags["1"].encode(), b"debian-trixie-files-000000000000")):
+                        files[manifest] = changed
+                        with self.assertRaises(ValueError):
+                            a.publish(retry, distribution="debian")
+                        cmd.assert_not_called()
+                    files[manifest] = raw
+                    a.publish(retry, distribution="debian")
+                    approval.assert_called_with(tags["1"])
+                    self.assertFalse(any("POST" in c.args or "PATCH" in c.args for c in cmd.call_args_list))
+                    self.assertEqual((root / "manifests" / f"{tags['1']}.tsv").read_bytes(), raw)
+                    catalog = json.loads((root / "catalog.json").read_text())
+                    self.assertEqual(catalog["sets"][-1]["manifest_sha256"], digest(raw))
+                    self.assertEqual(a.catalog_pairs(distribution="debian"), {("demo", "1"), ("demo", "2")})
+                    args = a.argparse.Namespace(package="demo", version="1", snapshot="", pocket="",
+                                                component="", pairs_json="", dry_run=False,
+                                                output=root / "noop", distribution="debian", keyring=None)
+                    with patch.object(a, "public_asset"), patch.object(a, "apt_environment") as apt:
+                        a.prepare(args)
+                        apt.assert_not_called()
+                    self.assertFalse(args.output.exists())
+                    args.package = args.version = ""
+                    args.pairs_json = '[["demo","1"],["demo","3"]]'
+                    with patch.object(a, "public_asset"), self.assertRaisesRegex(ValueError, "original batch"):
+                        a.prepare(args)
+                    output = root / "retrieved"
+                    other = f"{a.RELEASES}/{tags['2']}/source-files.tsv"
+                    files.pop(other)
+                    a.retrieve_debian(("demo", "1"), output)
+                    self.assertEqual((output / "demo.orig.tar.gz").read_bytes(), original)
+                    dsc_digest = raw.decode().splitlines()[0].split("\t")[4]
+                    self.assertEqual((output / "demo.dsc").read_bytes(),
+                                     (first / f"sha256-{dsc_digest}").read_bytes())
+                    with self.assertRaises(ValueError):
+                        a.retrieve_debian(("demo", "1"), output)
+                    files[url] = b"corrupt"
+                    with self.assertRaises(ValueError):
+                        a.retrieve_debian(("demo", "1"), root / "invalid")
+                    self.assertFalse((root / "invalid").exists())
+                    files[manifest] = raw + b"\n"
+                    with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                        a.retrieve_debian(("demo", "1"), root / "invalid")
             finally:
                 os.chdir(cwd)
 
