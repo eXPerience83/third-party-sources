@@ -1,0 +1,15 @@
+rust-buffered-reader	1.3.1-2	rust-buffered-reader_1.3.1-2.debian.tar.xz	3152	69920a1b197e791c524091dfdb612f7752bb2c9bc7e143b3de9eacef5bd52722	debian-trixie-files-402445c469ed
+rust-buffered-reader	1.3.1-2	rust-buffered-reader_1.3.1-2.dsc	2569	337fbf51f0fa38ee87b8c71c1e8117d946b300fc86b1b621447b76f08e21714c	debian-trixie-files-402445c469ed
+rust-buffered-reader	1.3.1-2	rust-buffered-reader_1.3.1.orig.tar.gz	63723	cd098763fdb64579407a8c83cf0d751e6d4a7e161d0114c89cc181a2ca760ec8	debian-trixie-files-402445c469ed
+rust-nettle	7.3.0-1	rust-nettle_7.3.0-1.debian.tar.xz	2564	a8327eb1cef117b9276f3ad644a82567dd2d93445da24a2a0ffb9b4c6b69f2a9	debian-trixie-files-402445c469ed
+rust-nettle	7.3.0-1	rust-nettle_7.3.0-1.dsc	2378	a737b98e97a2572c11fd4e8d5abcd7b8a0272084cb88dbee596aed6e079bc866	debian-trixie-files-402445c469ed
+rust-nettle	7.3.0-1	rust-nettle_7.3.0.orig.tar.gz	580277	b9fdccf3eae7b161910d2daa2f0155ca35041322e8fe5c5f1f2c9d0b12356336	debian-trixie-files-402445c469ed
+rust-nettle-sys	2.3.1-1	rust-nettle-sys_2.3.1-1.debian.tar.xz	3956	cc9e694f1d34c121fc0c7a2ebbb65418c95addeebb45ca4bc2225e6fd09530bf	debian-trixie-files-402445c469ed
+rust-nettle-sys	2.3.1-1	rust-nettle-sys_2.3.1-1.dsc	2528	c18bdfa50fb184563e1bc0fc5a90d8bd5129d4067bbf2ec8de3b93ba7cc18b09	debian-trixie-files-402445c469ed
+rust-nettle-sys	2.3.1-1	rust-nettle-sys_2.3.1.orig.tar.gz	81980	61a3f5406064d310d59b1a219d3c5c9a49caf4047b6496032e3f930876488c34	debian-trixie-files-402445c469ed
+rust-sequoia-openpgp	2.0.0-2+deb13u1	rust-sequoia-openpgp_2.0.0-2+deb13u1.debian.tar.xz	9908	817b79e4f22a69844a0a4e44e4154ba8d4f85ccd488f563dd67d08a8d350eb74	debian-trixie-files-402445c469ed
+rust-sequoia-openpgp	2.0.0-2+deb13u1	rust-sequoia-openpgp_2.0.0-2+deb13u1.dsc	3712	b3ff010f9ae8faeb8e459f89b6fa6de66647556de239c8d46e3a410f047bc1fc	debian-trixie-files-402445c469ed
+rust-sequoia-openpgp	2.0.0-2+deb13u1	rust-sequoia-openpgp_2.0.0.orig.tar.gz	3049067	015e5fc3d023418b9db98ca9a7f3e90b305872eeafe5ca45c5c32b5eb335c1e8	debian-trixie-files-402445c469ed
+rust-sequoia-policy-config	0.8.0-1	rust-sequoia-policy-config_0.8.0-1.debian.tar.xz	2936	9a00e0db1ee576be1ec7832be469e45c7afc537c73041299e7381c64c3c4bbeb	debian-trixie-files-402445c469ed
+rust-sequoia-policy-config	0.8.0-1	rust-sequoia-policy-config_0.8.0-1.dsc	2880	b2b5d077d8245969c0872bc30e015f8f72b4569d1bc6090efe1ffa5c7719da87	debian-trixie-files-402445c469ed
+rust-sequoia-policy-config	0.8.0-1	rust-sequoia-policy-config_0.8.0.orig.tar.gz	102267	8e016b708d64857b6a97e1a331d9471b73e30ed450d247628e1a0ce236b1e597	debian-trixie-files-402445c469ed
