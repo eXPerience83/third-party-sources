@@ -252,7 +252,8 @@ def direct_source_pairs(entry, checked_assets, reusable=None, *, requested=None)
             records = local
     if records is None:
         records = direct_records(entry)
-        locators = {(tag, digest) for files in records.values()
+        locators = {(tag, digest) for identity, files in records.items()
+                    if requested is None or identity in requested
                     for _, digest, tag in files.values()}
         for release, digest in sorted(locators - checked_assets):
             public_asset(f"{RELEASES}/{release}/sha256-{digest}")
@@ -698,14 +699,15 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
     """Use the returned release ID, including for drafts without a Git tag."""
     direct_tag_pattern(distribution)
     label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
+    body = (f"Exact source files authenticated against signed {label} indexes and .dsc hashes.\n"
+            + "\n".join(origins) + "\nThird-party licenses remain applicable.")
     if existing is None:
         existing = json.loads(command(
             "gh", "api", "--method", "POST", f"repos/{REPO}/releases",
             "-f", f"tag_name={tag}", "-f", f"target_commitish={os.environ['GITHUB_SHA']}",
             "-f", f"name={label} source set {tag.removeprefix(distribution + '-')}",
             "-F", "draft=true", "-f", "make_latest=false",
-            "-f", f"body=Exact source files authenticated against signed {label} indexes and .dsc hashes.\n"
-            + "\n".join(origins) + "\nThird-party licenses remain applicable."))
+            "-f", f"body={body}"))
         require(existing["draft"] is True, "Expected a new draft")
     release_id = existing["id"]
     require(type(release_id) is int and release_id > 0
@@ -728,9 +730,12 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
                 and asset["digest"] == "sha256:" + digest and asset["size"] == size,
                 "Release asset differs; never overwrite")
     if existing["draft"]:
+        # An empty Debian draft has no saved manifest. A retry may reuse a new locator.
+        refresh = distribution == "debian" and not existing["assets"] and existing.get("body") != body
         actual = json.loads(command(
             "gh", "api", "--method", "PATCH", f"repos/{REPO}/releases/{release_id}",
-            "-F", "draft=false", "-f", "make_latest=false"))
+            "-F", "draft=false", "-f", "make_latest=false",
+            *(["-f", f"body={body}"] if refresh else [])))
         require(actual["id"] == release_id and actual["tag_name"] == tag
                 and actual["draft"] is False, "Release publication not confirmed")
 

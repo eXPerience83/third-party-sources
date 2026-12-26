@@ -140,6 +140,26 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 a.catalog_pairs(catalog, distribution="debian", reusable={}, requested={("demo", "1")})
 
+    def test_debian_preparation_probes_only_requested_files_in_shared_manifest(self):
+        wanted = {("demo", "1")}
+        tag = a.source_set_tag(wanted | {("other", "1")}, distribution="debian")
+        raw = (f"demo\t1\tdemo.dsc\t20\t{'1' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t100\t{'2' * 64}\t{tag}\n"
+               f"other\t1\tother.dsc\t20\t{'3' * 64}\t{tag}\n"
+               f"other\t1\tother.tar.gz\t100\t{'4' * 64}\t{tag}\n").encode()
+        entry = {"distribution": "debian", "profile": "trixie-main", "release_tag": tag,
+                 "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        reusable = {}
+        with patch.object(a, "local_manifest", return_value=raw), \
+             patch.object(a, "read", return_value=raw), patch.object(a, "public_asset") as probe:
+            self.assertEqual(a.direct_source_pairs(entry, set(), reusable, requested=wanted), wanted)
+            self.assertEqual(probe.call_args_list, [
+                call(f"{a.RELEASES}/{tag}/sha256-{digest * 64}") for digest in "12"])
+            self.assertEqual(reusable["4" * 64], (100, tag))
+            probe.side_effect = OSError("Unreachable requested file")
+            with self.assertRaisesRegex(OSError, "Unreachable requested file"):
+                a.direct_source_pairs(entry, set(), requested=wanted)
+
     def test_catalog_mixed_legacy_and_direct_scope(self):
         raw = b"demo\t1.0-1\n"
         legacy = {"distribution": "ubuntu", "scope": "installed-source-pairs",
@@ -571,6 +591,27 @@ class ArchiveTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Release asset differs"):
                         a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))}, [], existing=bad)
                     call.assert_not_called()
+
+    def test_empty_debian_draft_publishes_current_reuse_locator(self):
+        tag = a.source_set_tag({("demo", "1")}, distribution="debian")
+        other = a.source_set_tag({("demo", "2")}, distribution="debian")
+        old_url = f"{a.RELEASES}/{tag}/sha256-{'a' * 64}"
+        new_url = f"{a.RELEASES}/{other}/sha256-{'a' * 64}"
+        draft = {"id": 123, "tag_name": tag, "draft": True, "assets": [], "body": old_url}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            local = out / "source-files.tsv"
+            local.write_bytes(b"manifest")
+            asset = {"name": local.name, "state": "uploaded", "size": local.stat().st_size,
+                     "digest": "sha256:" + a.sha(local)}
+            with patch.object(a, "command", side_effect=[json.dumps(asset),
+                              json.dumps({**draft, "draft": False})]) as cmd:
+                a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))},
+                                 [new_url], existing=draft, distribution="debian")
+                args = cmd.call_args.args
+                self.assertIn("PATCH", args)
+                self.assertIn(new_url, "\n".join(args))
+                self.assertNotIn(old_url, "\n".join(args))
 
     def test_debian_batch_requires_explicit_distinct_bounded_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
