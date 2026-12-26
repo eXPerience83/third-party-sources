@@ -592,7 +592,7 @@ class ArchiveTests(unittest.TestCase):
                         a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))}, [], existing=bad)
                     call.assert_not_called()
 
-    def test_empty_debian_draft_publishes_current_reuse_locator(self):
+    def test_debian_draft_publishes_current_reuse_locator(self):
         tag = a.source_set_tag({("demo", "1")}, distribution="debian")
         other = a.source_set_tag({("demo", "2")}, distribution="debian")
         old_url = f"{a.RELEASES}/{tag}/sha256-{'a' * 64}"
@@ -604,14 +604,18 @@ class ArchiveTests(unittest.TestCase):
             local.write_bytes(b"manifest")
             asset = {"name": local.name, "state": "uploaded", "size": local.stat().st_size,
                      "digest": "sha256:" + a.sha(local)}
-            with patch.object(a, "command", side_effect=[json.dumps(asset),
-                              json.dumps({**draft, "draft": False})]) as cmd:
-                a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))},
-                                 [new_url], existing=draft, distribution="debian")
-                args = cmd.call_args.args
-                self.assertIn("PATCH", args)
-                self.assertIn(new_url, "\n".join(args))
-                self.assertNotIn(old_url, "\n".join(args))
+            for assets in ([], [asset]):
+                # The first attempt may have uploaded the manifest before stopping.
+                prior = {**draft, "assets": assets}
+                responses = [] if assets else [json.dumps(asset)]
+                responses.append(json.dumps({**draft, "draft": False}))
+                with self.subTest(assets=assets), patch.object(a, "command", side_effect=responses) as cmd:
+                    a.release_assets(tag, out, {local.name: (asset["size"], a.sha(local))},
+                                     [new_url], existing=prior, distribution="debian")
+                    args = cmd.call_args.args
+                    self.assertIn("PATCH", args)
+                    self.assertIn(new_url, "\n".join(args))
+                    self.assertNotIn(old_url, "\n".join(args))
 
     def test_debian_batch_requires_explicit_distinct_bounded_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -755,11 +759,8 @@ class ArchiveTests(unittest.TestCase):
                         a, "download", side_effect=public_download) as fetch, patch.object(a, "command"), \
                      patch.object(a, "public_asset") as probe:
                     a.publish(out, distribution=distribution)
-                    self.assertEqual(fetch.call_count, 4)
-                    if distribution == "debian":
-                        probe.assert_called_once_with(f"{a.RELEASES}/{old}/sha256-{digest}")
-                    else:
-                        probe.assert_not_called()
+                    self.assertEqual(fetch.call_count, 5 if distribution == "debian" else 4)
+                    probe.assert_not_called()
                     self.assertEqual(len(release.call_args.args[2]), 3)
                     self.assertEqual(release.call_args.kwargs["distribution"], distribution)
                     admitted = json.loads((root / "catalog.json").read_text())["sets"][0]
@@ -839,14 +840,15 @@ class ArchiveTests(unittest.TestCase):
                             path.write_text(saved)
                 with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO, "GITHUB_REF": "refs/heads/main",
                                              "GITHUB_EVENT_NAME": "workflow_dispatch",
-                                             "GITHUB_ACTOR_ID": "16572400"}), patch.object(a, "public_asset") as probe:
+                                             "GITHUB_ACTOR_ID": "16572400"}):
                     if distribution == "debian":
-                        with patch.object(a, "release_assets") as release:
-                            probe.side_effect = OSError("Unreachable reused original")
-                            with self.assertRaisesRegex(OSError, "Unreachable reused original"):
+                        corrupt = io.BytesIO(b"x" * len(orig))
+                        corrupt.geturl = lambda: f"{a.RELEASES}/{old}/sha256-{h}"
+                        with patch.object(a, "release_assets") as release, patch.object(
+                                a, "urlopen", return_value=corrupt):
+                            with self.assertRaisesRegex(ValueError, "Download mismatch"):
                                 a.publish(out, distribution=distribution)
                             release.assert_not_called()
-                            probe.side_effect = None
                     with patch.object(a, "release_assets") as release, patch.object(
                             a, "download", side_effect=OSError("public file missing")), patch.object(a, "command") as cmd:
                         with self.assertRaises(OSError):
@@ -886,7 +888,11 @@ class ArchiveTests(unittest.TestCase):
                         a.publish(out, distribution=distribution)
                         self.assertEqual(set(release.call_args.args[2]), {"source-files.tsv", f"sha256-{d}"})
                         self.assertEqual(release.call_args.kwargs["distribution"], distribution)
-                        self.assertEqual(fetch.call_count, 3)
+                        self.assertEqual(fetch.call_count, 4 if distribution == "debian" else 3)
+                        if distribution == "debian":
+                            self.assertEqual(fetch.call_args_list[0],
+                                             call(f"{a.RELEASES}/{old}/sha256-{h}", None, len(orig), h))
+                            self.assertEqual(fetch.call_args_list.count(fetch.call_args_list[0]), 2)
                         destinations = {c.args[0]: c.args[1] for c in fetch.call_args_list}
                         self.assertIsNone(destinations[f"{a.RELEASES}/{old}/sha256-{h}"])
                         self.assertIsNone(destinations[f"{a.RELEASES}/{tag}/source-files.tsv"])

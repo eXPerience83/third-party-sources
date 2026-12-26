@@ -730,8 +730,8 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
                 and asset["digest"] == "sha256:" + digest and asset["size"] == size,
                 "Release asset differs; never overwrite")
     if existing["draft"]:
-        # An empty Debian draft has no saved manifest. A retry may reuse a new locator.
-        refresh = distribution == "debian" and not existing["assets"] and existing.get("body") != body
+        # A retry may have uploaded the manifest before the description was updated.
+        refresh = distribution == "debian" and existing.get("body") != body
         actual = json.loads(command(
             "gh", "api", "--method", "PATCH", f"repos/{REPO}/releases/{release_id}",
             "-F", "draft=false", "-f", "make_latest=false",
@@ -861,8 +861,9 @@ def publish(out, *, distribution="ubuntu"):
                 require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
                         and sha(local) == digest, "Prepared source asset differs")
             expected[name] = (size, digest)
-        elif distribution == "debian":
-            public_asset(f"{RELEASES}/{release}/sha256-{digest}")
+        elif distribution == "debian" and not public:
+            # Validate an existing public asset before linking it in a new release.
+            download(f"{RELEASES}/{release}/sha256-{digest}", None, size, digest)
     directions = ["Download each file for the required exact version, saving it under its native name.",
                   "Verify SHA-256 against source-files.tsv, then use dpkg-source -x on the .dsc."]
     for (n, v), files in sorted(records.items()):
