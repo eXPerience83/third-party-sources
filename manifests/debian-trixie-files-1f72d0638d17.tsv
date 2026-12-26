@@ -1,0 +1,14 @@
+db5.3	5.3.28+dfsg2-9	db5.3_5.3.28+dfsg2-9.debian.tar.xz	36412	21fe6ee0491c83d0c34fe52e0e0e423946172eff68262584a0cc8ef880c36b74	debian-trixie-files-1f72d0638d17
+db5.3	5.3.28+dfsg2-9	db5.3_5.3.28+dfsg2-9.dsc	2373	045f392c75dffc9d4f3bd44978b90ca8d45b935cf0ae4202bf79a760f2ce07b1	debian-trixie-files-1f72d0638d17
+db5.3	5.3.28+dfsg2-9	db5.3_5.3.28+dfsg2.orig.tar.xz	21287688	ad41b507415dec8316e828b2230242af2251d2c86eefa3c7aa9ef47c5239ef33	debian-trixie-files-1f72d0638d17
+gdbm	1.24-2	gdbm_1.24-2.debian.tar.xz	16880	736d23450674c1bf0b03a2f65b83870b0801bc3747df3099df970c1479b0ab63	debian-trixie-files-1f72d0638d17
+gdbm	1.24-2	gdbm_1.24-2.dsc	2466	28acecf1cf00240942833c04079a02bb4c199a48faa1f4ca90f0ea9b79dc5841	debian-trixie-files-1f72d0638d17
+gdbm	1.24-2	gdbm_1.24.orig.tar.gz	1195931	695e9827fdf763513f133910bc7e6cfdb9187943a4fec943e57449723d2b8dbf	debian-trixie-files-1f72d0638d17
+gdbm	1.24-2	gdbm_1.24.orig.tar.gz.asc	195	8fb2f87e817ed6bd1d7ef2ab976f6a0046814a5ff28a06c521b796e0d3fd1226	debian-trixie-files-1f72d0638d17
+libseccomp	2.6.0-2	libseccomp_2.6.0-2.debian.tar.xz	20800	ed705ec85719403e77d004c99c0b06b795f090c66fcae265c4bcf37ffea9cc27	debian-trixie-files-1f72d0638d17
+libseccomp	2.6.0-2	libseccomp_2.6.0-2.dsc	2622	d05f94536558d34fa339326c6f958a3357b51efac8234470b5d97b69472db765	debian-trixie-files-1f72d0638d17
+libseccomp	2.6.0-2	libseccomp_2.6.0.orig.tar.gz	685655	83b6085232d1588c379dc9b9cae47bb37407cf262e6e74993c61ba72d2a784dc	debian-trixie-files-1f72d0638d17
+libseccomp	2.6.0-2	libseccomp_2.6.0.orig.tar.gz.asc	833	52e338fa958128293cbd25d2be189e34da41c4f4abbb1b641cf58f373c001f94	debian-trixie-files-1f72d0638d17
+readline	8.2-6	readline_8.2-6.debian.tar.xz	38396	d1cf806644dbce298cf929f1cc9b3af5a50cd7db97b6f69db280c1eb2f544376	debian-trixie-files-1f72d0638d17
+readline	8.2-6	readline_8.2-6.dsc	2810	6f94c7144d6b6b1ff88aaebd81480e87f8773b7638031782aac12ef93ffd2e71	debian-trixie-files-1f72d0638d17
+readline	8.2-6	readline_8.2.orig.tar.gz	3043952	3feb7171f16a84ee82ca18a36d7b9be109a52c04f492a053331d7d1095007c35	debian-trixie-files-1f72d0638d17

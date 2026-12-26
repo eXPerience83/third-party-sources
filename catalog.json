@@ -177,6 +177,17 @@
       "state": "published",
       "public_download_verified_on": "2026-12-26",
       "verification_scope": "GitHub Actions anonymous SHA-256 verification of manifest and all distinct native source assets; signed Debian Trixie indexes and .dsc component hashes"
+    },
+    {
+      "distribution": "debian",
+      "scope": "installed-source-files",
+      "profile": "trixie-main",
+      "manifest": "manifests/debian-trixie-files-1f72d0638d17.tsv",
+      "manifest_sha256": "92b8eff1385dc12435db665aaf99965e7b9209da41da299d6e98770bb47cdd01",
+      "release_tag": "debian-trixie-files-1f72d0638d17",
+      "state": "published",
+      "public_download_verified_on": "2026-12-26",
+      "verification_scope": "GitHub Actions anonymous SHA-256 verification of manifest and all distinct native source assets; signed Debian Trixie indexes and .dsc component hashes"
     }
   ]
 }
