@@ -1,0 +1,16 @@
+grep	3.11-4	grep_3.11-4.debian.tar.xz	20468	f10394b7589c58ca7de4b580692b1b59431f898cb2068e86222c174e093fdf49	debian-trixie-files-ab9977d8013a
+grep	3.11-4	grep_3.11-4.dsc	1642	dd6f8eb933bc05446e483f7792c8bf0a1aba9d498e65c6ccafe64e9bf27ac054	debian-trixie-files-ab9977d8013a
+grep	3.11-4	grep_3.11.orig.tar.xz	1703776	1db2aedde89d0dea42b16d9528f894c8d15dae4e190b59aecc78f5a951276eab	debian-trixie-files-ab9977d8013a
+grep	3.11-4	grep_3.11.orig.tar.xz.asc	833	89ec23ffd59b68822732dc8204fc89883c3af30a90ae390feb94346d9d09a589	debian-trixie-files-ab9977d8013a
+gzip	1.13-1+deb13u1	gzip_1.13-1+deb13u1.debian.tar.xz	21364	ffc69d13290009f42dbb4d10a34839350eff3fdaf4be1fda03d10b238ba2f77d	debian-trixie-files-ab9977d8013a
+gzip	1.13-1+deb13u1	gzip_1.13-1+deb13u1.dsc	1708	0c25763da4f7242fbe7e9185b69bcb3f986011b04446b66a84c52bbdf731d308	debian-trixie-files-ab9977d8013a
+gzip	1.13-1+deb13u1	gzip_1.13.orig.tar.xz	838248	7454eb6935db17c6655576c2e1b0fabefd38b4d0936e0f87f48cd062ce91a057	debian-trixie-files-ab9977d8013a
+sed	4.9-2+deb13u1	sed_4.9-2+deb13u1.debian.tar.xz	63644	9c9aacda91e02802f33fb6a1a6e86f80be1bc67b92a4dae009e78f77e26e130a	debian-trixie-files-ab9977d8013a
+sed	4.9-2+deb13u1	sed_4.9-2+deb13u1.dsc	2047	9fcc5dffe5e712b4631757c057228ae57919aec1cca1c91a80e76719167f443b	debian-trixie-files-ab9977d8013a
+sed	4.9-2+deb13u1	sed_4.9.orig.tar.xz	1397092	6e226b732e1cd739464ad6862bd1a1aba42d7982922da7a53519631d24975181	debian-trixie-files-ab9977d8013a
+tar	1.35+dfsg-3.1	tar_1.35+dfsg-3.1.debian.tar.xz	21540	0d0278034b82ed84dce04a461879b6e1871e4cb416a0ff04d3d35ff05fc30a53	debian-trixie-files-ab9977d8013a
+tar	1.35+dfsg-3.1	tar_1.35+dfsg-3.1.dsc	2017	5bb58d4966d94c99a9f1b182676089ecc05058d62fdb927f5c07539d9cda4077	debian-trixie-files-ab9977d8013a
+tar	1.35+dfsg-3.1	tar_1.35+dfsg.orig.tar.xz	2111608	9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8	debian-trixie-files-ab9977d8013a
+util-linux	2.41.5-0+deb13u1	util-linux_2.41.5-0+deb13u1.debian.tar.xz	107604	5b327ccd22f0f4ed28a389870aa51d04ecedb8693e52a1d122850f2b3188cbf6	debian-trixie-files-ab9977d8013a
+util-linux	2.41.5-0+deb13u1	util-linux_2.41.5-0+deb13u1.dsc	4988	43e9b2cbebd10fdc598c4ad10217c8202c28de53af6eafc892c8e9b5cbf3a3a5	debian-trixie-files-ab9977d8013a
+util-linux	2.41.5-0+deb13u1	util-linux_2.41.5.orig.tar.xz	9474992	f586e35d320ff537aab3ffeca37e9ecd482ccbe013590db4429a414d8aa6a728	debian-trixie-files-ab9977d8013a
