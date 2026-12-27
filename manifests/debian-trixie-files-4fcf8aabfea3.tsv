@@ -1,0 +1,15 @@
+dash	0.5.12-12	dash_0.5.12-12.debian.tar.xz	47300	a278acb5d9a1f5d9a086d36a547287cbf3105b8f33c0e62d86d264decf5ba1ad	debian-trixie-files-4fcf8aabfea3
+dash	0.5.12-12	dash_0.5.12-12.dsc	1460	589efc4d87a4ae4745c273bdb33198d7c4f28a71736a8ece81d3677cf9c6e5ce	debian-trixie-files-4fcf8aabfea3
+dash	0.5.12-12	dash_0.5.12.orig.tar.gz	246054	6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a	debian-trixie-files-4fcf8aabfea3
+init-system-helpers	1.69~deb13u1	init-system-helpers_1.69~deb13u1.dsc	2266	873082d72727267b6207e38df47e3002aeb0ed554f876db17c7bbfeb26174ee6	debian-trixie-files-4fcf8aabfea3
+init-system-helpers	1.69~deb13u1	init-system-helpers_1.69~deb13u1.tar.xz	45852	bbd65c63420b6335b91cbf5daad9a70632a087657eb9078ea000f0a16c2d83da	debian-trixie-files-4fcf8aabfea3
+netbase	6.5	netbase_6.5.dsc	899	e8691899f57c06fcc383b0f2214b662137df539227d9d7811dc8223f32ebe4c7	debian-trixie-files-4fcf8aabfea3
+netbase	6.5	netbase_6.5.tar.xz	32544	9116047aebbaa1698934052d01c6e09b4c3aed643e93df63d2ddcbec243c26d1	debian-trixie-files-4fcf8aabfea3
+pam	1.7.0-5	pam_1.7.0-5.debian.tar.xz	145640	d776d7cb6fc8b08273f96b7f843299356ef13c6756e30468c594ab28faf1701c	debian-trixie-files-4fcf8aabfea3
+pam	1.7.0-5	pam_1.7.0-5.dsc	2210	5c127aa18c7cb52ec9ee91fa2099453b3a851bcc0088e79045384a2a508b341c	debian-trixie-files-4fcf8aabfea3
+pam	1.7.0-5	pam_1.7.0.orig.tar.xz	507824	57dcd7a6b966ecd5bbd95e1d11173734691e16b68692fa59661cdae9b13b1697	debian-trixie-files-4fcf8aabfea3
+pam	1.7.0-5	pam_1.7.0.orig.tar.xz.asc	801	7a8ea18ec7d9dd1f8cbf9055c32128cbca8241aa63e9fea44d56ce6f0e15e441	debian-trixie-files-4fcf8aabfea3
+perl	5.40.1-6+deb13u1	perl_5.40.1-6+deb13u1.debian.tar.xz	186360	5ee76db601d6f4638433ab9b0f5bd5cfb15b102a79d902ff282e762becb7e724	debian-trixie-files-4fcf8aabfea3
+perl	5.40.1-6+deb13u1	perl_5.40.1-6+deb13u1.dsc	2404	92d1cfb32167d77fada7284f1c291de72f93eb896f5cfd58247d020182b403a8	debian-trixie-files-4fcf8aabfea3
+perl	5.40.1-6+deb13u1	perl_5.40.1.orig-regen-configure.tar.xz	421056	4ea023d08101443f6ed9dc3bdd9bb5f5e08087678dc9e443d195df22da36209a	debian-trixie-files-4fcf8aabfea3
+perl	5.40.1-6+deb13u1	perl_5.40.1.orig.tar.xz	13930924	dfa20c2eef2b4af133525610bbb65dd13777ecf998c9c5b1ccf0d308e732ee3f	debian-trixie-files-4fcf8aabfea3
