@@ -28,7 +28,7 @@ on:
         description: 'Optional Debian batch (up to 5 exact pairs, e.g. [["pkg","1.0"]]); leave package/version blank'
         type: string
       debian_approval:
-        description: "Debian publication only: ID of the owner's approval comment in Sources #6"
+        description: "Debian publication only: ID of the owner's pinned approval comment in Sources #6"
         type: string
       pocket:
         description: "Optional pocket: resolute[-updates/-security] or trixie[-updates/-security]; blank searches supported pockets"
@@ -205,6 +205,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DISTRIBUTION: ${{ inputs.distribution || 'ubuntu' }}
           DEBIAN_APPROVAL: ${{ inputs.debian_approval }}
+          POCKET: ${{ inputs.pocket }}
+          SNAPSHOT: ${{ inputs.snapshot }}
         run: |
           set -euo pipefail
           if [[ ! -f "$RUNNER_TEMP/ubuntu-source-set/plan.json" ]]; then exit 0; fi

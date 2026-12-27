@@ -423,6 +423,17 @@ def discover(token=""):
     return result
 
 
+def debian_sources(pocket, snapshot, keyring):
+    options = f"signed-by={keyring}" + (" check-valid-until=no" if snapshot else "")
+    origins = []
+    for p in ([pocket] if pocket else DEBIAN_POCKETS):
+        archive = "debian-security" if p.endswith("-security") else "debian"
+        base = (f"https://snapshot.debian.org/archive/{archive}/{snapshot}/" if snapshot else
+                f"https://deb.debian.org/{archive}")
+        origins.append(f"deb-src [{options}] {base} {p} main")
+    return origins
+
+
 def apt_environment(scratch, snapshot, pocket, component, *, distribution="ubuntu", keyring=None):
     """Authenticate official source indexes once, with isolated APT state."""
     require(distribution in ("ubuntu", "debian"), "Unsupported source distribution")
@@ -441,19 +452,17 @@ def apt_environment(scratch, snapshot, pocket, component, *, distribution="ubunt
     for name in ("lists", "archives", "empty"):
         (scratch / name).mkdir()
     (scratch / "status").touch()
-    options = f"signed-by={keyring}" + (" check-valid-until=no" if snapshot else "")
     sources = scratch / "sources.list"
-    origins = []
-    for p in pockets:
-        if debian:
-            archive = "debian-security" if p.endswith("-security") else "debian"
-            base = (f"https://snapshot.debian.org/archive/{archive}/{snapshot}/" if snapshot else
-                    f"https://deb.debian.org/{archive}")
-        else:
+    if debian:
+        origins = debian_sources(pocket, snapshot, keyring)
+    else:
+        options = f"signed-by={keyring}" + (" check-valid-until=no" if snapshot else "")
+        origins = []
+        for p in pockets:
             base = (f"https://snapshot.ubuntu.com/ubuntu/{snapshot}" if snapshot else
                     "https://security.ubuntu.com/ubuntu" if p.endswith("-security") else
                     "https://archive.ubuntu.com/ubuntu")
-        origins.append(f"deb-src [{options}] {base} {p} {' '.join(components)}")
+            origins.append(f"deb-src [{options}] {base} {p} {' '.join(components)}")
     sources.write_text("\n".join(origins) + "\n")
     config = scratch / "apt.conf"
     config.write_text(
@@ -716,7 +725,15 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
     assets = {asset["name"]: asset for asset in existing["assets"]}
     require(len(assets) == len(existing["assets"]) and set(assets).issubset(expected),
             "Unexpected or duplicate existing release assets")
-    for name, (size, digest) in expected.items():
+    def check_asset(name, asset):
+        size, digest = expected[name]
+        require(asset["name"] == name and asset["state"] == "uploaded"
+                and asset["digest"] == "sha256:" + digest and asset["size"] == size,
+                "Release asset differs; never overwrite")
+
+    for name, asset in assets.items():
+        check_asset(name, asset)
+    for name in expected:
         local = out / name
         require(SAFE_FILE.fullmatch(name), "Unsafe asset name")
         if name not in assets:
@@ -725,10 +742,7 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
                 "gh", "api", "--method", "POST",
                 f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?name={name}",
                 "-H", "Content-Type: application/octet-stream", "--input", str(local)))
-        asset = assets[name]
-        require(asset["name"] == name and asset["state"] == "uploaded"
-                and asset["digest"] == "sha256:" + digest and asset["size"] == size,
-                "Release asset differs; never overwrite")
+            check_asset(name, assets[name])
     if existing["draft"]:
         # A retry may have uploaded the manifest before the description was updated.
         refresh = distribution == "debian" and existing.get("body") != body
@@ -772,33 +786,92 @@ def recover_debian_manifest(tag, prepared, catalog, existing):
     return raw, records
 
 
-def verify_debian_approval(tag):
-    """Require the owner's decision and the earlier accepted scope in #6."""
+def debian_scope_hash(review, scope, selected):
+    """Bind the complete scope, its comment ID and the exact authorized subset."""
+    canonical = [f"Scope review: {review}", *sorted(scope), *sorted(selected)]
+    return hashlib.sha256(("\n".join(canonical) + "\n").encode()).hexdigest()
+
+
+def debian_row(tag, raw, catalog, origins, profile):
+    """Describe the final manifest, including distinct new assets and actual reuse."""
+    records = parse_file_manifest(raw, distribution="debian")
+    require(source_set_tag(records, distribution="debian") == tag, "Debian approval identity differs")
+    assets = {}
+    reused = {}
+    for files in records.values():
+        for size, digest, release in files.values():
+            if release == tag:
+                assets[digest] = size
+            else:
+                reused.setdefault(release, set()).add((size, digest, release))
+    for release, required in reused.items():
+        matches = [entry for entry in published_entries(catalog, "debian") if entry["release_tag"] == release]
+        require(len(matches) == 1, "Debian approval requires a published dependency")
+        prior = direct_records(matches[0])
+        require(required <= {asset for files in prior.values() for asset in files.values()},
+                "Debian approval dependency differs")
+    pocket, snapshot = os.environ.get("POCKET", ""), os.environ.get("SNAPSHOT", "")
+    keyring = Path(os.environ["RUNNER_TEMP"]) / "debian-archive-keyring.gpg"
+    require(origins == debian_sources(pocket, snapshot, keyring), "Debian approval origin differs")
+    dependencies = ",".join(sorted(reused)) or "-"
+    return (f"Independent acceptance: {tag} {hashlib.sha256(raw).hexdigest()} {len(raw)} "
+            f"{len(raw) + sum(assets.values())} {dependencies} {profile}")
+
+
+def verify_debian_approval(tag, *, raw=None, catalog=None, origins=None):
+    """Check both owner comments at dispatch and bind the final bytes before writing."""
     def receipt(comment):
         require(re.fullmatch(r"[1-9][0-9]*", comment), "Missing Debian approval in #6")
         item = json.loads(read(f"https://api.github.com/repos/{REPO}/issues/comments/{comment}"))
         require(str(item["id"]) == comment and item["user"]["id"] == 16572400
                 and item["issue_url"] == f"https://api.github.com/repos/{REPO}/issues/6",
                 "Debian approval must be recorded by the owner in #6")
-        return item["body"].splitlines()
+        body = item["body"].replace("\r\n", "\n").removesuffix("\n")
+        require(body.splitlines() == body.split("\n"), "Invalid Debian approval lines")
+        return body.split("\n")
 
     approval = os.environ.get("DEBIAN_APPROVAL", "")
     lines = receipt(approval)
-    reviews = [line.removeprefix("Scope review: ") for line in lines if line.startswith("Scope review: ")]
-    require(f"Approve Debian source publication: {tag}" in lines and len(reviews) == 1
-            and re.fullmatch(r"[1-9][0-9]*", reviews[0]) and int(reviews[0]) < int(approval),
-            "Debian approval must reference a prior scope review for this set")
-    scope = receipt(reviews[0])
-    evidence = [re.fullmatch(r"Consumer obligation: https://github.com/eXPerience83/"
-                             r"([a-zA-Z0-9_-]+)/issues/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)", line)
-                for line in scope if line.startswith("Consumer obligation: ")]
-    require(f"Independent acceptance: {tag}" in scope and len(evidence) == 1 and evidence[0],
-            "Debian approval lacks independent acceptance or a consumer obligation")
-    repo, issue, comment = evidence[0].groups()
+    pattern = direct_tag_pattern("debian")
+    review = re.fullmatch(r"Scope review: ([1-9][0-9]*)", lines[0])
+    pin = re.fullmatch(r"Scope SHA256: ([0-9a-f]{64})", lines[1]) if len(lines) > 1 else None
+    require(review and pin and int(review[1]) < int(approval), "Debian approval requires a prior pinned review")
+    selected = lines[2:]
+    prefix = "Approve Debian source publication: "
+    require(len(selected) == len(set(selected)) and f"{prefix}{tag}" in selected
+            and all(re.fullmatch(prefix + pattern, line) for line in selected),
+            "Invalid Debian approval selection")
+    scope = receipt(review[1])
+    require(debian_scope_hash(review[1], scope, selected) == pin[1], "Debian approval scope changed")
+    evidence = re.fullmatch(r"Consumer obligation: https://github.com/eXPerience83/"
+                            r"([a-zA-Z0-9_-]+)/issues/([1-9][0-9]*)#issuecomment-([1-9][0-9]*) "
+                            r"([0-9a-f]{64})", scope[0])
+    require(evidence and len(scope) >= 3 and re.fullmatch(r"Review: \S.*", scope[1]),
+            "Debian approval lacks review or consumer evidence")
+    rows = {}
+    row_pattern = (rf"Independent acceptance: ({pattern}) [0-9a-f]{{64}} [1-9][0-9]* [1-9][0-9]* "
+                   rf"(-|{pattern}(?:,{pattern})*) trixie-main/(?:all|{'|'.join(DEBIAN_POCKETS)})/"
+                   rf"(?:live|{SNAPSHOT.pattern})")
+    for line in scope[2:]:
+        match = re.fullmatch(row_pattern, line)
+        require(match and match[1] not in rows, "Invalid or duplicate Debian approval row")
+        dependencies = match[2].split(",")
+        require(dependencies == sorted(set(dependencies)) and match[1] not in dependencies,
+                "Invalid Debian approval dependencies")
+        rows[match[1]] = line
+    require(all(line.removeprefix(prefix) in rows for line in selected), "Debian approval exceeds scope")
+    repo, issue, comment, digest = evidence.groups()
     base = f"https://api.github.com/repos/eXPerience83/{repo}/issues"
     source = json.loads(read(f"{base}/comments/{comment}"))
     require(str(source["id"]) == comment and source["issue_url"] == f"{base}/{issue}"
-            and source["body"].strip(), "Debian approval has invalid consumer evidence")
+            and source["body"].strip() and hashlib.sha256(source["body"].encode()).hexdigest() == digest,
+            "Debian approval has invalid consumer evidence")
+    pocket, snapshot = os.environ.get("POCKET", ""), os.environ.get("SNAPSHOT", "")
+    profile = f"trixie-main/{pocket or 'all'}/{snapshot or 'live'}"
+    require(rows[tag].endswith(" " + profile), "Debian approval origin differs")
+    if raw is not None:
+        require(rows[tag] == debian_row(tag, raw, catalog, origins, profile),
+                "Debian approval differs from final manifest")
 
 
 def publish(out, *, distribution="ubuntu"):
@@ -826,8 +899,6 @@ def publish(out, *, distribution="ubuntu"):
     catalog = json.loads(Path("catalog.json").read_text())
     if any(entry["release_tag"] == tag for entry in catalog["sets"]):
         raise ValueError("Catalog changed since prepare; run again")
-    if distribution == "debian":
-        verify_debian_approval(tag)
     existing = releases(tag)
     if existing is not None:
         require(existing["tag_name"] == tag and type(existing["draft"]) is bool,
@@ -839,17 +910,19 @@ def publish(out, *, distribution="ubuntu"):
         prepared = records
         raw, records = recover_debian_manifest(tag, prepared, catalog, existing)
         plan["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
-        if not public:
-            # Only re-stage originals missing from an interrupted draft. A later
-            # preparation may have omitted them after a verified catalog reuse.
-            for identity, files in records.items():
-                for name, (size, digest, release) in files.items():
-                    asset = f"sha256-{digest}"
-                    local = out / asset
-                    if release == tag and asset not in uploaded and not local.exists():
-                        prior = prepared[identity][name][2]
-                        require(prior != tag, "Missing prepared source asset")
-                        download(f"{RELEASES}/{prior}/{asset}", local, size, digest)
+    if distribution == "debian":
+        verify_debian_approval(tag, raw=raw, catalog=catalog, origins=plan["origins"])
+    if resume and not public:
+        # Only re-stage originals missing from an interrupted draft. A later
+        # preparation may have omitted them after a verified catalog reuse.
+        for identity, files in records.items():
+            for name, (size, digest, release) in files.items():
+                asset = f"sha256-{digest}"
+                local = out / asset
+                if release == tag and asset not in uploaded and not local.exists():
+                    prior = prepared[identity][name][2]
+                    require(prior != tag, "Missing prepared source asset")
+                    download(f"{RELEASES}/{prior}/{asset}", local, size, digest)
     locators = {(release, digest): size for files in records.values()
                 for size, digest, release in files.values()}
     expected = {"source-files.tsv": (len(raw), plan["manifest_sha256"])}
