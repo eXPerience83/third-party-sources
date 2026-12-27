@@ -1,0 +1,15 @@
+acl	2.3.2-2	acl_2.3.2-2.debian.tar.xz	24296	e27b6e194c0a7554595d76f96acdceb800631bdc46c36457b73bc7e4a0c5f2ee	debian-trixie-files-de0b59e2e020
+acl	2.3.2-2	acl_2.3.2-2.dsc	2604	1f42130ccb5442fe2db2aee1dcc03c51a31512dd2519a38e8fc9270c5abbc807	debian-trixie-files-de0b59e2e020
+acl	2.3.2-2	acl_2.3.2.orig.tar.xz	371680	97203a72cae99ab89a067fe2210c1cbf052bc492b479eca7d226d9830883b0bd	debian-trixie-files-de0b59e2e020
+acl	2.3.2-2	acl_2.3.2.orig.tar.xz.asc	833	184c6a903490885a096095db67b433a04542c6569f167cbe8115268c0f227273	debian-trixie-files-de0b59e2e020
+adduser	3.152	adduser_3.152.dsc	1678	5ad23648a879d006e7a57d351720d4cbbbe3fb5e274ea52beb4f619896b9d520	debian-trixie-files-de0b59e2e020
+adduser	3.152	adduser_3.152.tar.xz	334252	484cdde2d48053be40657b564375469fc577e89f3b984b01aed247b6081355b8	debian-trixie-files-de0b59e2e020
+attr	1:2.5.2-3	attr_2.5.2-3.debian.tar.xz	32260	153f98c87575277ea021e24dae36293b7738699174438a2060b47e8312b771e3	debian-trixie-files-de0b59e2e020
+attr	1:2.5.2-3	attr_2.5.2-3.dsc	2576	c2ae3e15db059029030ddf4fdac179d8f90d423f2310a6ef8c745ba28ac18b0a	debian-trixie-files-de0b59e2e020
+attr	1:2.5.2-3	attr_2.5.2.orig.tar.xz	334180	f2e97b0ab7ce293681ab701915766190d607a1dba7fae8a718138150b700a70b	debian-trixie-files-de0b59e2e020
+attr	1:2.5.2-3	attr_2.5.2.orig.tar.xz.asc	833	eeac729088d3c6379e91b7596cb3582e46b047c47f0fa3c5c77f9c9e84dc3a4c	debian-trixie-files-de0b59e2e020
+audit	1:4.0.2-2+deb13u1	audit_4.0.2-2+deb13u1.debian.tar.xz	25008	ab39cb2d6dc6b0440da37f085b643dffc86d8cc5370b5cc6502d36b53edaa862	debian-trixie-files-de0b59e2e020
+audit	1:4.0.2-2+deb13u1	audit_4.0.2-2+deb13u1.dsc	2761	f72198219d4a50967e328a143c9c0a7ba981c8f3790b2880465b8a80ac33850e	debian-trixie-files-de0b59e2e020
+audit	1:4.0.2-2+deb13u1	audit_4.0.2.orig.tar.gz	1198769	d5d1b5d50ee4a2d0d17875bc6ae6bd6a7d5b34d9557ea847a39faec531faaa0a	debian-trixie-files-de0b59e2e020
+base-files	13.8+deb13u8	base-files_13.8+deb13u8.dsc	1247	034d399f488ceb536a407fd1138eb6b564ec709be4c19f636ff9166bb7295472	debian-trixie-files-de0b59e2e020
+base-files	13.8+deb13u8	base-files_13.8+deb13u8.tar.xz	83524	a86beb649384499dfa575d52dca5cc8418a51b60b4ea081dd00a68c1abd792c2	debian-trixie-files-de0b59e2e020
