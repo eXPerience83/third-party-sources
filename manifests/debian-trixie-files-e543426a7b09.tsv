@@ -1,0 +1,15 @@
+coreutils	9.7-3	coreutils_9.7-3.debian.tar.xz	26820	483f77876a080577f63da1d004cc1cf17d16df65d6925aefdd3294c6101eccfb	debian-trixie-files-e543426a7b09
+coreutils	9.7-3	coreutils_9.7-3.dsc	2122	c3a207e3aaad165765c7a6fab89045f5fd20035fea6830b9f9ebbb92ebfbff89	debian-trixie-files-e543426a7b09
+coreutils	9.7-3	coreutils_9.7.orig.tar.xz	6158960	e8bb26ad0293f9b5a1fc43fb42ba970e312c66ce92c1b0b16713d7500db251bf	debian-trixie-files-e543426a7b09
+coreutils	9.7-3	coreutils_9.7.orig.tar.xz.asc	833	5070e9428bd372a7fa1f66b395b81092bb40c98f9f56a2e2bc55c47fd387e901	debian-trixie-files-e543426a7b09
+glibc	2.41-12+deb13u6	glibc_2.41-12+deb13u6.debian.tar.xz	538464	04dbed3792de0b90cef921e4c52720f62b1706703943dc3883d8249ecc2bf1e0	debian-trixie-files-e543426a7b09
+glibc	2.41-12+deb13u6	glibc_2.41-12+deb13u6.dsc	7576	9d517f8d3de5e02723cae4a72cecb6716c12124650a1a5b64512cea6b5193bb3	debian-trixie-files-e543426a7b09
+glibc	2.41-12+deb13u6	glibc_2.41.orig.tar.xz	20323540	f24aa441021121a79266f0d75242706cab8843a47901fefe74527491807f1998	debian-trixie-files-e543426a7b09
+shadow	1:4.17.4-2	shadow_4.17.4-2.debian.tar.xz	167792	97eaf0b3682a8a1a1ae6e4c4fac00885a7433d2487e636bde7c1c406e66bdb23	debian-trixie-files-e543426a7b09
+shadow	1:4.17.4-2	shadow_4.17.4-2.dsc	2851	920de0d3be5303f2c0511d5531c1815abc258b15af8f9c511c8aa6d8e1a91a86	debian-trixie-files-e543426a7b09
+shadow	1:4.17.4-2	shadow_4.17.4.orig.tar.xz	2326584	554801054694ff7d8a7abdf0d6ece34e2f16e111673cc01b8c9ee1278451181e	debian-trixie-files-e543426a7b09
+shadow	1:4.17.4-2	shadow_4.17.4.orig.tar.xz.asc	488	82437d2b54790b3a6734c526b757e693cd0c734ec6afd69f9a9cf0eb1dad8dc4	debian-trixie-files-e543426a7b09
+shadow	1:4.17.5-0+deb13u1	shadow_4.17.5-0+deb13u1.debian.tar.xz	171060	8d337cd156ae632f89d8e58162c96248463fbc698c66b9e2d15ebaaaf9af3797	debian-trixie-files-e543426a7b09
+shadow	1:4.17.5-0+deb13u1	shadow_4.17.5-0+deb13u1.dsc	2278	dae5ace68b44a9d2cf832c46fcf264cd4a7110be481df2d96eb13408d11c5855	debian-trixie-files-e543426a7b09
+shadow	1:4.17.5-0+deb13u1	shadow_4.17.5.orig.tar.xz	2329156	6c1aa7a3784221462bb80f959bd72add9109f019fcfbd13062f38226a66f3744	debian-trixie-files-e543426a7b09
+shadow	1:4.17.5-0+deb13u1	shadow_4.17.5.orig.tar.xz.asc	488	43f094cdf6e11396886b9b054dba2d69b376d31b9daf29703c7f31650e658d06	debian-trixie-files-e543426a7b09
