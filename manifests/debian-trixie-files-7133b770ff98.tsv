@@ -1,0 +1,11 @@
+base-passwd	3.6.7	base-passwd_3.6.7.dsc	1891	23dafe71f85d7595d9e20efba17729c1c975a33bd469cf09bfad9e96b1f542f3	debian-trixie-files-7133b770ff98
+base-passwd	3.6.7	base-passwd_3.6.7.tar.xz	60872	cf869870fed7862b57bfa9e99cd5cd6f365e2349705a1b65af7fc182629bd1ab	debian-trixie-files-7133b770ff98
+ca-certificates	20250419+deb13u1	ca-certificates_20250419+deb13u1.dsc	1924	347487e99c0b9f09150c8d78ad03e3552545c3904d5e0d7f731ef2ef79d484d4	debian-trixie-files-7133b770ff98
+ca-certificates	20250419+deb13u1	ca-certificates_20250419+deb13u1.tar.xz	277284	1b2e3d0b90cfc62ac8033d64e18ea4649fbb2a01c937c9ac9d36e762da6b9446	debian-trixie-files-7133b770ff98
+debianutils	5.23.2	debianutils_5.23.2.dsc	1908	471b65deec232bb033f3e3e06d5bf64dac0ced474c6fd61d41538f3f3de876f8	debian-trixie-files-7133b770ff98
+debianutils	5.23.2	debianutils_5.23.2.tar.xz	82376	79e524b7526dba2ec5c409d0ee52ebec135815cf5b2907375d444122e0594b69	debian-trixie-files-7133b770ff98
+gmp	2:6.3.0+dfsg-3	gmp_6.3.0+dfsg-3.debian.tar.xz	19912	1d890bbe25dd649d2ddba1926483176520e50f22115a00566f250b613b8c20ad	debian-trixie-files-7133b770ff98
+gmp	2:6.3.0+dfsg-3	gmp_6.3.0+dfsg-3.dsc	2251	f7b64af28f52b7346bb8581e01d3c19daf769639345f234f8ae1e29c42171443	debian-trixie-files-7133b770ff98
+gmp	2:6.3.0+dfsg-3	gmp_6.3.0+dfsg.orig.tar.xz	1870556	bd2966e6d277f79328e894a5a9f3ba3fbf2ed2be81def5f48623e30c23fb1572	debian-trixie-files-7133b770ff98
+hostname	3.25	hostname_3.25.dsc	1519	80aadf116c3423044be69a4cef8ba2766f412bd4d46a500aacb61f303c19c4ef	debian-trixie-files-7133b770ff98
+hostname	3.25	hostname_3.25.tar.xz	12804	5bb5d1be011158090157c9e7587ae5606c262a5020ecdc5caac6686b9910592e	debian-trixie-files-7133b770ff98
