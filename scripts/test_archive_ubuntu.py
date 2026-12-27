@@ -8,7 +8,7 @@ from email.message import Message
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 import archive_ubuntu as a
 
 
@@ -906,36 +906,92 @@ class ArchiveTests(unittest.TestCase):
 
     def test_debian_approval_is_bound_to_the_owner_issue_and_exact_set(self):
         tag = a.source_set_tag({("demo", "1")}, distribution="debian")
-        receipt = {"id": 123, "user": {"id": 16572400},
-                   "issue_url": f"https://api.github.com/repos/{a.REPO}/issues/6",
-                   "body": f"Approve Debian source publication: {tag}\nScope review: 122"}
-        scope = {**receipt, "id": 122, "body": f"Independent acceptance: {tag}\n"
-                 "Consumer obligation: https://github.com/eXPerience83/news-bulletin-playlist/issues/738#issuecomment-99"}
+        other = a.source_set_tag({("demo", "2")}, distribution="debian")
         consumer = {"id": 99, "issue_url": "https://api.github.com/repos/eXPerience83/news-bulletin-playlist/issues/738",
-                    "body": "Evidence for the distributed demo binary"}
-        with patch.dict(os.environ, {"DEBIAN_APPROVAL": "123"}), patch.object(a, "read") as read:
-            read.side_effect = map(lambda obj: json.dumps(obj).encode(), [receipt, scope, consumer])
-            a.verify_debian_approval(tag)
-            self.assertEqual(read.call_count, 3)
-            for change in ({"user": {"id": 1}}, {"id": 124}, {"issue_url": "https://example.test/6"},
-                           {"body": f"Approve Debian source publication: {tag}"},
-                           {"body": "Approve Debian source publication: another-set\nScope review: 122"},
-                           {"body": f"Approve Debian source publication: {tag}\nScope review: 123"}):
-                read.side_effect = [json.dumps({**receipt, **change}).encode()]
+                    "body": "Evidence for both binaries"}
+        evidence = ("Consumer obligation: https://github.com/eXPerience83/news-bulletin-playlist/issues/738"
+                    f"#issuecomment-99 {hashlib.sha256(consumer['body'].encode()).hexdigest()}")
+        owner = {"user": {"id": 16572400}, "issue_url": f"https://api.github.com/repos/{a.REPO}/issues/6"}
+        raw = (f"demo\t1\tdemo.dsc\t10\t{'a'*64}\t{tag}\n"
+               f"demo\t1\tdemo.tar\t20\t{'b'*64}\t{other}\n").encode()
+        row = (f"Independent acceptance: {tag} {hashlib.sha256(raw).hexdigest()} "
+               f"{len(raw)} {len(raw)+10} {other} trixie-main/all/live")
+        second = f"Independent acceptance: {other} {'f'*64} 200 300 - trixie-main/all/live"
+        scope = [evidence, "Review: technical report", row, second]
+        select = f"Approve Debian source publication: {tag}"
+        both = [select, select.replace(tag, other)]
+        def comments(rows, selected, review="122"):
+            pin = a.debian_scope_hash(review, rows, selected)
+            return [{"id": 123, **owner, "body": "\n".join([f"Scope review: {review}", f"Scope SHA256: {pin}", *selected])},
+                    {"id": 122, **owner, "body": "\n".join(rows)}, consumer.copy()]
+
+        with patch.dict(os.environ, {"DEBIAN_APPROVAL": "123", "RUNNER_TEMP": "/runner",
+                                     "POCKET": "", "SNAPSHOT": ""}), patch.object(a, "read") as read:
+            def check(data, **kwargs):
+                read.side_effect = [json.dumps(obj).encode() for obj in data]
+                a.verify_debian_approval(tag, **kwargs)
+
+            def reject(data, **kwargs):
                 with self.assertRaisesRegex(ValueError, "Debian approval"):
-                    a.verify_debian_approval(tag)
-            for invalid in ([{**scope, "body": f"Independent acceptance: {tag}"}],
-                            [{**scope, "body": scope["body"].replace(tag, "another-set")}],
-                            [{**scope, "user": {"id": 1}}],
-                            [scope, {**consumer, "issue_url": "https://example.test/738"}],
-                            [scope, {**consumer, "body": ""}]):
-                read.side_effect = [json.dumps(obj).encode() for obj in [receipt, *invalid]]
-                with self.assertRaisesRegex(ValueError, "Debian approval"):
-                    a.verify_debian_approval(tag)
-        with patch.dict(os.environ, {"DEBIAN_APPROVAL": ""}), patch.object(a, "read") as read:
-            with self.assertRaisesRegex(ValueError, "Missing Debian approval"):
-                a.verify_debian_approval(tag)
-            read.assert_not_called()
+                    check(data, **kwargs)
+
+            for selected in ([select], both):
+                check(comments(scope, selected))
+            self.assertEqual(a.debian_scope_hash("122", scope, both), hashlib.sha256(
+                ("Scope review: 122\n" + "\n".join(sorted(scope) + sorted(both)) + "\n").encode()).hexdigest())
+            reordered = comments(scope, both)
+            reordered[1]["body"] = "\n".join([*scope[:2], *reversed(scope[2:])])
+            check(reordered)
+            for selected in ([], [both[1]], [select, select], [select, "Scope review: 122"], [select, select[:-1]]):
+                reject(comments(scope, selected))
+            for bad in ([*scope, row], [*scope, row.replace("live", "20250810T000000Z")],
+                        [*scope, evidence], [*scope, "Review: different"], scope[:2], [evidence, row],
+                        [*scope[:2], row.replace(other, f"{other},{other}")],
+                        [*scope[:2], row.replace(other, tag)]):
+                reject(comments(bad, [select]))
+            reject(comments(scope, both, "123"))
+            reject(comments(scope[:3], both))
+            reject(comments([evidence, scope[1], f"Independent acceptance: {tag}"], [select]))
+            for index in (0, 1):
+                for change in ({"user": {"id": 1}}, {"id": 124}, {"issue_url": "https://example.test/6"}):
+                    data = comments(scope, both)
+                    data[index].update(change)
+                    reject(data)
+            for change in ({"body": "changed"}, {"body": ""}, {"issue_url": "https://example.test/738"}):
+                data = comments(scope, both)
+                data[2].update(change)
+                reject(data)
+            for index, value in ((0, "Scope review: 122\n" + select), (1, "\n".join(scope[:3])),
+                                 (0, comments(scope, both)[0]["body"] + "\n" + both[1])):
+                data = comments(scope, [select])
+                data[index]["body"] = value
+                reject(data)
+
+            published = {"distribution": "debian", "profile": "trixie-main", "state": "published",
+                         "scope": "installed-source-files", "release_tag": other, "public_download_verified_on": "today"}
+            origins = a.debian_sources("", "", "/runner/debian-archive-keyring.gpg")
+            catalog = {"schema_version": 1, "sets": [published]}
+            inputs = dict(raw=raw, catalog=catalog, origins=origins)
+            with patch.object(a, "direct_records", return_value={("demo", "2"): {"orig": (20, "b"*64, other)}}):
+                check(comments(scope, [select]), **inputs)
+                for bad in (row.replace(hashlib.sha256(raw).hexdigest(), "0"*64),
+                            row.replace(f" {len(raw)} ", " 1 "), row.replace(f" {len(raw)+10} ", " 1 "),
+                            row.replace(other, "-"), row.replace("all/live", "trixie/live")):
+                    reject(comments([*scope[:2], bad], [select]), **inputs)
+                reject(comments(scope, [select]), **{**inputs, "catalog": {**catalog, "sets": []}})
+                reject(comments(scope, [select]), **{**inputs, "origins": origins[:1]})
+                reject(comments(scope, [select]), **{**inputs, "raw": raw.replace(b"demo.tar", b"diff.tar")})
+                reject(comments(scope, [select]), **{**inputs, "raw": raw.replace(other.encode(), tag.encode())})
+                with patch.object(a, "direct_records", return_value={("demo", "2"): {"orig": (19, "b"*64, other)}}):
+                    reject(comments(scope, [select]), **inputs)
+                with patch.dict(os.environ, {"SNAPSHOT": "20250810T000000Z"}):
+                    reject(comments(scope, [select]), **inputs)
+                    snapshot = row.replace("all/live", "all/20250810T000000Z")
+                    sources = a.debian_sources("", "20250810T000000Z", "/runner/debian-archive-keyring.gpg")
+                    check(comments([*scope[:2], snapshot], [select]), **{**inputs, "origins": sources})
+            with patch.dict(os.environ, {"DEBIAN_APPROVAL": ""}):
+                reject([])
+                self.assertEqual(list(read.side_effect), [])
 
     @patch.object(a, "verify_debian_approval")
     def test_resume_debian_after_reuse_map_changes(self, approval):
@@ -1026,6 +1082,17 @@ class ArchiveTests(unittest.TestCase):
                             a.publish(retry, distribution="debian")
                         release.assert_not_called()
                         cmd.return_value = raw.decode()
+                        # The new preparation points to a different locator. Its approval must
+                        # not admit the recovered original, even with identical native files.
+                        def approve_preparation(tag, *, raw, catalog, origins):
+                            a.require(raw == (retry / "source-files.tsv").read_bytes(),
+                                      "Unapproved recovered manifest")
+                        approval.side_effect = approve_preparation
+                        with self.assertRaisesRegex(ValueError, "Unapproved recovered manifest"):
+                            a.publish(retry, distribution="debian")
+                        release.assert_not_called()
+                        self.assertFalse((retry / f"sha256-{h}").exists())
+                        approval.side_effect = None
                         with patch.object(a, "download", wraps=a.download) as download:
                             a.publish(retry, distribution="debian")
                         self.assertEqual(download.call_args_list[0].args[0],
@@ -1048,7 +1115,7 @@ class ArchiveTests(unittest.TestCase):
                         cmd.assert_not_called()
                     files[manifest] = raw
                     a.publish(retry, distribution="debian")
-                    approval.assert_called_with(tags["1"])
+                    approval.assert_called_with(tags["1"], raw=raw, catalog=ANY, origins=[])
                     self.assertFalse(any("POST" in c.args or "PATCH" in c.args for c in cmd.call_args_list))
                     self.assertEqual((root / "manifests" / f"{tags['1']}.tsv").read_bytes(), raw)
                     catalog = json.loads((root / "catalog.json").read_text())
