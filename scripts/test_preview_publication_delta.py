@@ -47,7 +47,7 @@ class PublicationDelta(unittest.TestCase):
         self.assertEqual(self.check(run=run, request=request, evidence=evidence)[0], "review-only")
 
     def test_reject_confused_origin(self):
-        for change in (dict(id=18), dict(run_attempt=2), dict(event="push"), dict(event="schedule"),
+        for change in (dict(id=18), dict(run_attempt=2), dict(run_attempt=True), dict(event="push"), dict(event="schedule"),
                        dict(status="completed"), dict(path="other"), dict(head_branch="dev"),
                        dict(triggering_actor={"id": 367443821}), dict(repository={"id": 1}),
                        dict(head_repository={"id": 1}), dict(workflow_id=42)):
@@ -61,7 +61,7 @@ class PublicationDelta(unittest.TestCase):
         for change in (dict(consumer="News"), dict(channel="beta"), dict(run=True), dict(extra=True)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.check(request={**self.request, **change})
-        for change in (dict(sources=self.changes * 2), dict(sources=self.changes[:1]), dict(attempt=2),
+        for change in (dict(sources=self.changes * 2), dict(sources=self.changes[:1]), dict(attempt=2), dict(attempt=True),
                        dict(candidate_sha256="0" * 64), dict(images=self.images[::-1]),
                        dict(policy_sha256="f" * 64), dict(run=18), dict(channel="stable")):
             with self.subTest(change=change), self.assertRaises(ValueError):

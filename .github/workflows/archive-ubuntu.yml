@@ -67,6 +67,7 @@ jobs:
       actions: read
     outputs:
       pairs: ${{ steps.discovery.outputs.pairs }}
+      revision: ${{ steps.discovery.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,7 +122,8 @@ jobs:
               if [[ "$DRY_RUN" == true && ( -n "$PACKAGE" || -n "$VERSION" ) ]]; then
                 test "$GITHUB_ACTOR_ID" = 16572400
                 python3 scripts/archive_ubuntu.py prepare --dry-run --package "$PACKAGE" \
-                  --version "$VERSION" --pocket "$POCKET" --component "$COMPONENT" --snapshot "$SNAPSHOT"
+                  --version "$VERSION" --pocket "$POCKET" --component "$COMPONENT" --snapshot "$SNAPSHOT" \
+                  --output "$RUNNER_TEMP/ubuntu-source-set"
               fi
               exit 0
               ;;
@@ -228,6 +230,8 @@ jobs:
       - name: Publish verified sources and append catalog
         env:
           GH_TOKEN: ${{ github.token }}
+          DISCOVERED: ${{ needs.test.outputs.pairs }}
+          DISCOVERY_REVISION: ${{ needs.test.outputs.revision }}
           RECONCILE_PUBLIC: ${{ inputs.reconcile_public }}
           PUBLICATION_RUN: ${{ inputs.publication_run }}
           DISTRIBUTION: ${{ inputs.distribution || 'ubuntu' }}

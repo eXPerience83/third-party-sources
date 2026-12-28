@@ -420,12 +420,26 @@ def verify_incident(run, publication_run, current):
             and run["head_branch"] == "main" and run["workflow_id"] == workflow.get(path)
             and run["repository"]["id"] == run["head_repository"]["id"] == 1309214441
             and run["head_repository"]["full_name"].lower() == CONSUMER.lower()
-            and run["event"] == "workflow_dispatch" and run["run_attempt"] == 1
+            and run["event"] == "workflow_dispatch"
+            and type(run["run_attempt"]) is int and run["run_attempt"] == 1
             and run["actor"]["id"] == run["triggering_actor"]["id"] == 16572400
             and run["status"] == "completed" and run["conclusion"] == "failure",
             "Untrusted publication incident")
     age = datetime.now(timezone.utc) - datetime.fromisoformat(run["created_at"])
     require(0 <= age.total_seconds() <= 86400, "Expired publication incident")
+
+
+def check_publishers_idle(token):
+    """Include older reruns and previous revisions outside the recent history page."""
+    for status in ("queued", "in_progress", "requested", "waiting", "pending"):
+        data = api(f"actions/runs?status={status}&per_page=100", token)
+        runs = data["workflow_runs"]
+        require(type(data["total_count"]) is int and data["total_count"] == len(runs) <= 100
+                and len({run["id"] for run in runs}) == len(runs), "Incomplete active run listing")
+        for run in runs:
+            require(run["workflow_id"] not in (318911668, 436266769)
+                    and run["path"].split("@")[0] not in {f".github/workflows/{name}" for name in WORKFLOWS},
+                    "Another publication is pending or active")
 
 
 def recheck_incident(token, publication_run, current):
@@ -448,6 +462,8 @@ def discover(token="", *, publication_run="", verify_only=False):
     require(re.fullmatch(r"[a-f0-9]{40}", current), "Invalid main identity")
     result = set()
     matched = False
+    if publication_run:
+        check_publishers_idle(token)
     for workflow, (job_name, *steps) in WORKFLOWS.items():
         path = f".github/workflows/{workflow}"
         # A newer queued or running dispatch supersedes a failed one as well.
@@ -457,7 +473,7 @@ def discover(token="", *, publication_run="", verify_only=False):
                     and r["path"].split("@")[0] == path and r["head_repository"]["full_name"].lower() == CONSUMER.lower()
                     and r["event"] in ("push", "schedule", "workflow_dispatch")]
         if publication_run:
-            require(not any(r["status"] != "completed" for r in eligible),
+            require(not any(r["status"] != "completed" for r in runs),
                     "Another publication is pending or active")
         if not eligible:
             continue
@@ -769,12 +785,13 @@ def releases(tag):
     return matches[0] if matches else None
 
 
-def release_assets(tag, out, expected, origins, *, existing, distribution="ubuntu", recheck=None):
+def release_assets(tag, out, expected, origins, *, existing, distribution="ubuntu", recheck=None, recheck_upload=None):
     """Use the returned release ID, including for drafts without a Git tag."""
     direct_tag_pattern(distribution)
     label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
     body = (f"Exact source files authenticated against signed {label} indexes and .dsc hashes.\n"
             + "\n".join(origins) + "\nThird-party licenses remain applicable.")
+    resumed = existing is not None
     if existing is None:
         if recheck is not None:
             recheck()
@@ -800,12 +817,17 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
 
     for name, asset in assets.items():
         check_asset(name, asset)
+    if resumed and existing["draft"] and recheck is not None and recheck_upload is not None:
+        # A resumed draft must pass the same checks as a newly created one.
+        recheck()
     for name in expected:
         local = out / name
         require(SAFE_FILE.fullmatch(name), "Unsafe asset name")
         if name not in assets:
             require(existing["draft"], "Public release incomplete; manual review required")
-            if recheck is not None:
+            if recheck_upload is not None:
+                recheck_upload()
+            elif recheck is not None:
                 recheck()
             assets[name] = json.loads(command(
                 "gh", "api", "--method", "POST",
@@ -1004,15 +1026,25 @@ def publish(out, *, distribution="ubuntu"):
             "Source batch exceeds publication size limit")
     incident = os.environ.get("PUBLICATION_RUN", "")
     recheck = None
+    recheck_upload = None
     if incident:
         require(distribution == "ubuntu", "Only Ubuntu recovery accepts a publication incident")
-        token = os.environ.get("GH_TOKEN", "")
-        current = api("branches/main", token)["commit"]["sha"]
-        requested = discover(token, publication_run=incident)
-        require(requested - discovery_catalog_pairs(requested) == records.keys(),
+        # Only the trusted read-only discovery job reads the original job log.
+        # Its outputs must match the prepared set. Never send the writer's
+        # token to the consumer or assume it can read another repo's logs.
+        current = os.environ.get("DISCOVERY_REVISION", "")
+        requested = parse_discovered(os.environ.get("DISCOVERED", ""))
+        require(re.fullmatch(r"[a-f0-9]{40}", current) and requested == records.keys()
+                and not discovery_catalog_pairs(requested),
                 "The exact incident no longer requests the prepared sources")
         def recheck():
-            recheck_incident(token, incident, current)
+            recheck_incident("", incident, current)
+
+        def recheck_upload():
+            # Only stage private draft files between the full checks.
+            verify_incident(api(f"actions/runs/{incident}"), incident, current)
+        require(re.fullmatch(r"[1-9][0-9]*", incident), "Invalid publication run ID")
+        recheck_upload()
     catalog = json.loads(Path("catalog.json").read_text())
     if any(entry["release_tag"] == tag for entry in catalog["sets"]):
         raise ValueError("Catalog changed since prepare; run again")
@@ -1064,7 +1096,7 @@ def publish(out, *, distribution="ubuntu"):
         for name, (_, digest, release) in sorted(files.items()):
             directions.append(f"- [{name}]({RELEASES}/{release}/sha256-{digest})")
     release_assets(tag, out, expected, plan["origins"] + directions,
-                   existing=existing, distribution=distribution, recheck=recheck)
+                   existing=existing, distribution=distribution, recheck=recheck, recheck_upload=recheck_upload)
     # Verify each distinct public asset once, including reused originals.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1081,6 +1113,8 @@ def publish(out, *, distribution="ubuntu"):
             _, digest, release = files[dsc]
             verify_dsc(wanted, {n: (size, h) for n, (size, h, _) in files.items()},
                        root / f"{release}-{digest}", native_name=dsc)
+    if recheck is not None:
+        recheck()
     plan.pop("origins")
     plan["public_download_verified_on"] = datetime.now(timezone.utc).date().isoformat()
     label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
@@ -1124,13 +1158,19 @@ def main():
     if args.distribution == "debian" and args.mode == "prepare" and not (args.package or args.pairs_json):
         parser.error("Debian preparation requires explicit package/version or batch")
     if args.mode == "probe":
-        found = discover(os.environ.get("DISCOVERY_TOKEN", ""),
-                         publication_run=os.environ.get("PUBLICATION_RUN", ""))
+        token = os.environ.get("DISCOVERY_TOKEN", "")
+        incident = os.environ.get("PUBLICATION_RUN", "")
+        current = api("branches/main", token)["commit"]["sha"] if incident else ""
+        found = discover(token, publication_run=incident)
         found = sorted(found - discovery_catalog_pairs(found)) if found else []
+        if incident:
+            recheck_incident(token, incident, current)
         print("Public discovery:", found)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 stream.write("pairs=" + json.dumps(found, separators=(",", ":")) + "\n")
+                if incident:
+                    stream.write("revision=" + current + "\n")
     elif args.mode == "report-storage":
         print(json.dumps(release_storage(), indent=2))
     elif args.mode == "audit-catalog":

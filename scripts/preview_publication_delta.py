@@ -32,14 +32,14 @@ def preview(request, run, evidence, *, main, now, covered, approved, busy=False)
             and run["workflow_id"] == workflow_id and run["path"] == path
             and run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
             and run["actor"]["id"] == run["triggering_actor"]["id"] == OWNER
-            and run["run_attempt"] == 1 and run["id"] == request["run"] > 0
+            and type(run["run_attempt"]) is int and run["run_attempt"] == 1 and run["id"] == request["run"] > 0
             and run["status"] == "in_progress" and not busy, "Unexpected dispatch or concurrent writer")
     require(re.fullmatch(r"[a-f0-9]{40}", main)
             and run["head_sha"] == request["revision"] == main, "Main changed")
     created = datetime.fromisoformat(run["created_at"])
     require(created.tzinfo and now.tzinfo and timedelta(0) <= now-created <= timedelta(hours=24),
             "Stale publication")
-    require(evidence["run"] == run["id"] and evidence["attempt"] == 1
+    require(evidence["run"] == run["id"] and type(evidence["attempt"]) is int and evidence["attempt"] == 1
             and evidence["revision"] == main and evidence["channel"] == request["channel"]
             and evidence["images"] == request["images"] and len(evidence["images"]) == 2
             and all(re.fullmatch("sha256:[a-f0-9]{64}", digest) for digest in evidence["images"])
