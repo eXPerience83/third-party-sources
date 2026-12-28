@@ -46,7 +46,6 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: "13,43 * * * *"
     - cron: "17 3 * * 1" # Weekly historical availability; read-only.
 
 permissions: {}
@@ -130,7 +129,7 @@ jobs:
           PYTHON
       - name: Discover missing identities (read-only token)
         id: discovery
-        if: (github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.distribution != 'debian' && inputs.package == '' && inputs.version == '')
+        if: github.event_name == 'workflow_dispatch' && inputs.distribution == 'ubuntu' && inputs.package == '' && inputs.version == ''
         env:
           DISCOVERY_TOKEN: ${{ github.token }}
         run: python3 scripts/archive_ubuntu.py probe
@@ -142,18 +141,16 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       needs.test.outputs.pairs != '[]' &&
-      !(github.event_name == 'workflow_dispatch' && inputs.distribution == 'debian' && inputs.dry_run) &&
-      ((github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') ||
-       github.event_name == 'push' ||
-       (github.event_name == 'workflow_dispatch' &&
-        (github.actor_id == '16572400' ||
+      github.event_name == 'workflow_dispatch' &&
+      !inputs.dry_run &&
+      (github.actor_id == '16572400' ||
          (vars.SOURCE_RECOVERY_APP_ACTOR_ID != '' &&
           github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID &&
           inputs.distribution == 'ubuntu' && inputs.debian_pairs_json == '' && inputs.debian_approval == '' &&
           inputs.package == '' && inputs.version == '' &&
           inputs.pocket == '' && inputs.component == '' &&
           inputs.snapshot == '' && inputs.dry_run == false &&
-          needs.test.outputs.pairs != ''))))
+          needs.test.outputs.pairs != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:

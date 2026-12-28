@@ -1152,6 +1152,24 @@ class ArchiveTests(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+    def test_only_manual_dispatch_can_discover_or_archive(self):
+        source = (Path(__file__).resolve().parents[1] / ".github/workflows/archive-ubuntu.yml").read_text()
+        self.assertNotIn("13,43", source)
+        self.assertIn('cron: "17 3 * * 1"', source)
+        self.assertIn("audit-catalog", source)
+        self.assertIn("report-storage", source)
+        discovery = source.split("id: discovery", 1)[1].split("  archive:", 1)[0]
+        archive = source.split("\n  archive:\n", 1)[1].split("    runs-on:", 1)[0]
+        for gate in (discovery, archive):
+            self.assertIn("github.event_name == 'workflow_dispatch'", gate)
+            self.assertNotIn("schedule", gate)
+            self.assertNotIn("push", gate)
+        self.assertIn("!inputs.dry_run", archive)
+        self.assertIn("github.actor_id == '16572400'", archive)
+        self.assertIn("github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID", archive)
+        self.assertIn("inputs.distribution == 'ubuntu'", archive)
+        self.assertIn("inputs.debian_pairs_json == ''", archive)
+
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
                                     dry_run=False, output=Path("/not-created"), distribution="ubuntu", keyring=None)
