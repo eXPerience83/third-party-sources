@@ -800,7 +800,7 @@ def check_incident_budget(uploads, reads_per_check):
     remaining, limit, reset = core["remaining"], core["limit"], core["reset"]
     require(all(type(n) is int for n in (remaining, limit, reset))
             and 0 <= remaining <= limit and reset > 0, "Invalid public API budget")
-    # The first full check has already run. Reserve all uploads and promotion.
+    # Reserve the remaining write checks, including promotion.
     needed = (uploads + 1) * reads_per_check
     if needed > limit:
         raise ValueError("Too many incident assets for a single public API window; use owner review")
@@ -819,8 +819,10 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
     if recheck is not None and (existing is None or existing["draft"]):
         uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
         reads = recheck()
-        check_incident_budget(len(expected.keys() - uploaded), reads)
+        check_incident_budget(len(expected.keys() - uploaded) + int(existing is None), reads)
     if existing is None:
+        if recheck is not None:
+            recheck()
         existing = json.loads(command(
             "gh", "api", "--method", "POST", f"repos/{REPO}/releases",
             "-f", f"tag_name={tag}", "-f", f"target_commitish={os.environ['GITHUB_SHA']}",
@@ -1074,6 +1076,8 @@ def publish(out, *, distribution="ubuntu"):
     uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
     resume = bool(uploaded) and not reconcile
     public = existing is not None and not existing["draft"]
+    if public and distribution == "ubuntu":
+        require(reconcile, "Existing public Ubuntu release requires owner reconciliation with the exact tag and hash")
     if reconcile:
         require(public and reconcile == f"{tag}@{plan['manifest_sha256']}",
                 "Reconciliation requires the exact public Ubuntu release")

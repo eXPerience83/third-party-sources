@@ -48,7 +48,8 @@ def preview(request, run, evidence, *, main, now, covered, approved, busy=False)
                     for digest in evidence["images"])
             and evidence["policy_sha256"] == request["policy_sha256"]
             and evidence["candidate_sha256"] == request["candidate_sha256"]
-            and all(HASH.fullmatch(request[key]) for key in ("policy_sha256", "candidate_sha256")),
+            and all(isinstance(request[key], str) and HASH.fullmatch(request[key])
+                    for key in ("policy_sha256", "candidate_sha256")),
             "Candidate or policy evidence differs")
     if request["channel"] == "stable":
         require(evidence["accepted_edge"] == (main, request["images"]), "Accepted Edge differs")
@@ -60,7 +61,8 @@ def preview(request, run, evidence, *, main, now, covered, approved, busy=False)
     pairs = tuple(pair(*item) for item in records)
     require(pairs and pairs == tuple(sorted(set(pairs))),
             "Source identity mismatch")
-    require(all(HASH.fullmatch(value) for table in (covered, approved) for value in table.values()),
+    require(all(isinstance(value, str) and HASH.fullmatch(value)
+                for table in (covered, approved) for value in table.values()),
             "Invalid source evidence")
     delta = tuple(item for item in pairs if item not in covered)
     if not delta:

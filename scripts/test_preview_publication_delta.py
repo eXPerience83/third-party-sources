@@ -41,6 +41,11 @@ class PublicationDelta(unittest.TestCase):
         self.assertNotEqual(changed[1][0], fingerprint)
 
     def test_reject_mappings_in_both_matching_inputs(self):
+        for key in ("policy_sha256", "candidate_sha256"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check(request={**self.request, key: 1}, evidence={**self.evidence, key: 1})
+        with self.assertRaises(ValueError):
+            self.check(approved={self.changes[1]: None})
         for change in (dict(images=dict.fromkeys(self.images, "invalid")),
                        dict(sources=tuple(dict.fromkeys(item, "invalid") for item in self.changes)),
                        dict(sources=(("bash", 1),)), dict(images=(self.images[0], 1))):

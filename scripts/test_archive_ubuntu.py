@@ -635,6 +635,16 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected GitHub API endpoint"):
             a.github_read(a.PUBLIC_RATE_LIMIT_API, a.MAX_METADATA, "synthetic")
 
+    def test_incident_expiring_during_budget_read_cannot_create_a_draft(self):
+        with (patch.object(a, "command") as command,
+              patch.object(a, "check_incident_budget") as budget):
+            check = MagicMock(side_effect=[7, ValueError("Expired")])
+            with self.assertRaisesRegex(ValueError, "Expired"):
+                a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
+                                 existing=None, recheck=check)
+            budget.assert_called_once_with(2, 7)
+            command.assert_not_called()
+
     def test_interrupted_draft_rechecks_before_upload_and_before_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1188,6 +1198,34 @@ class ArchiveTests(unittest.TestCase):
             with patch.dict(os.environ, {"DEBIAN_APPROVAL": ""}):
                 reject([])
                 self.assertEqual(list(read.side_effect), [])
+
+    def test_existing_public_ubuntu_release_requires_exact_owner_reconciliation(self):
+        tag = a.source_set_tag({("demo", "1")})
+        raw = (f"demo\t1\tdemo.dsc\t10\t{'b' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t20\t{'a' * 64}\t{tag}\n").encode()
+        plan = dict(distribution="ubuntu", scope="installed-source-files", release_tag=tag,
+                    manifest=f"manifests/{tag}.tsv", manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                    state="published", origins=[])
+        public = dict(id=123, tag_name=tag, draft=False, assets=[{"name": "source-files.tsv"}])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "plan.json").write_text(json.dumps(plan))
+            (root / "source-files.tsv").write_bytes(raw)
+            with (patch.object(a, "releases", return_value=public), patch.object(a, "command") as command,
+                  patch.object(a, "recover_manifest") as resume, patch.object(a, "release_assets") as release,
+                  patch.object(a, "discovery_catalog_pairs", return_value=set()),
+                  patch.object(a, "recheck_incident", return_value=({}, 7))):
+                for actor, incident in (("367443821", "123"), ("16572400", "")):
+                    env = dict(GITHUB_REPOSITORY=a.REPO, GITHUB_REF="refs/heads/main",
+                               GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="1",
+                               GITHUB_ACTOR_ID=actor, PUBLICATION_RUN=incident,
+                               DISCOVERY_REVISION="a" * 40, DISCOVERED='[["demo","1"]]')
+                    with patch.dict(os.environ, env, clear=True), self.assertRaisesRegex(
+                            ValueError, "requires owner reconciliation"):
+                        a.publish(root)
+                command.assert_not_called()
+                resume.assert_not_called()
+                release.assert_not_called()
 
     def test_ubuntu_draft_reuses_original_verified_locators(self):
         wanted = ("demo", "1")
