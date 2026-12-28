@@ -31,6 +31,23 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue(all(c.args[1] == "synthetic" for c in api.call_args_list))
             return result, failure.call_count, catalog.call_count
 
+    def test_exact_run_is_rechecked_against_the_current_catalog_and_main(self):
+        main = {"commit": {"sha": SHA}}
+        for available in (set(), {PAIR}):
+            with patch.object(r.archive, "api", side_effect=[main, main]), \
+                    patch.object(r.archive, "discover", return_value={PAIR}) as inspect, \
+                    patch.object(r, "current_catalog", return_value={}), \
+                    patch.object(r.archive, "catalog_pairs", return_value=available):
+                result = r.candidate("synthetic", NOW, publication_run="123")
+                self.assertEqual(result, (123, SHA, 1, bool(available)))
+                inspect.assert_called_once_with("synthetic", publication_run="123")
+        with patch.object(r.archive, "api", side_effect=[main, {"commit": {"sha": "b" * 40}}]), \
+                patch.object(r.archive, "discover", return_value={PAIR}), \
+                patch.object(r, "current_catalog", return_value={}), \
+                patch.object(r.archive, "catalog_pairs", return_value={PAIR}):
+            with self.assertRaisesRegex(ValueError, "Main changed"):
+                r.candidate("synthetic", NOW, publication_run="123")
+
     def test_ready_only_when_all_sources_verified(self):
         self.assertEqual(self.decision([run()]), ((123, SHA, 1, True), 1, 1))
         self.assertEqual(self.decision([run()], available=set()), ((123, SHA, 1, False), 1, 1))

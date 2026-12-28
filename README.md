@@ -99,6 +99,8 @@ The initial Ubuntu set is published and its public download is verified. See [ca
 
 ## Automated incremental Ubuntu archive
 
+For an exact Edge or Stable incident, supply `publication_run` with the original owner dispatch ID and leave package and version empty. The reader checks the latest first-attempt failure of that publisher on current main, within 24 hours, and uses only the failed source gate. A missing, stale or ambiguous record stops recovery. The existing blank-input manual fallback and a read-only App check remain available. No recovery dispatch starts a publisher.
+
 ### Event-driven recovery contract (Remote Dev integrated)
 
 The read-only `.github/actions/recover-edge` action preserves its `run_id` output **only** when all required public source identities are verified. It separately exposes `archive_run_id` for the latest trusted current-main pre-export source mismatch that still needs archiving. Both decisions include the exact `source` and `attempt`, never both IDs. No candidate, unrelated failures, stale runs and exhausted attempts produce neither ID; unavailable or invalid metadata fails closed. Consumers must independently revalidate the exact run/current main/attempt before requesting either dispatch or retry.

@@ -541,6 +541,49 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(all(c.args[1] == "synthetic" for c in api.call_args_list))
             logs.assert_called_once_with(456, 9, "synthetic")
 
+    def test_discovery_only_reads_the_selected_current_owner_incident(self):
+        source = "a" * 40
+        remote = {"id": 1309214441, "full_name": a.CONSUMER}
+        actor = {"id": 16572400}
+        edge = dict(id=11, run_attempt=1, head_sha=source, head_branch="main",
+                    path=".github/workflows/publish-edge-amd64.yml", workflow_id=318911668,
+                    repository=remote, head_repository=remote, event="workflow_dispatch",
+                    actor=actor, triggering_actor=actor, status="completed", conclusion="failure",
+                    created_at=a.datetime.now(a.timezone.utc).isoformat())
+        stable = dict(edge, id=12, workflow_id=436266769, path=".github/workflows/release-stable-amd64.yml")
+        main = {"commit": {"sha": source}}
+        pair = {("glibc", "2.43-2ubuntu2.8")}
+        for selected in (edge, stable):
+            with self.subTest(selected=selected["id"]), patch.object(a, "api", side_effect=[
+                    main, {"workflow_runs": [edge]}, {"workflow_runs": [stable]}, main]), \
+                    patch.object(a, "publication_missing", return_value=pair) as missing:
+                # The Edge path returns before requesting the Stable listing.
+                if selected is edge:
+                    a.api.side_effect = [main, {"workflow_runs": [edge]}, main]
+                self.assertEqual(a.discover("synthetic", publication_run=str(selected["id"])), pair)
+                self.assertEqual(missing.call_count, 1)
+                self.assertEqual(missing.call_args.args[0], selected)
+        for change in (dict(workflow_id=1), dict(run_attempt=2), dict(actor={"id": 9}),
+                       dict(triggering_actor={"id": 9}), dict(event="push"), dict(conclusion="success"),
+                       dict(created_at="2000-01-01T00:00:00Z")):
+            with self.subTest(change=change), patch.object(a, "api", side_effect=[
+                    main, {"workflow_runs": [{**edge, **change}]}]), \
+                    patch.object(a, "publication_missing") as missing:
+                with self.assertRaises(ValueError):
+                    a.discover("synthetic", publication_run="11")
+                missing.assert_not_called()
+        with patch.object(a, "api", side_effect=[main, {"workflow_runs": [edge, dict(edge, id=13)]},
+                                                {"workflow_runs": [stable]}]), \
+                patch.object(a, "publication_missing") as missing:
+            with self.assertRaisesRegex(ValueError, "no longer current"):
+                a.discover("synthetic", publication_run="11")
+            missing.assert_not_called()
+        with patch.object(a, "api", side_effect=[main, {"workflow_runs": [edge]},
+                                                {"commit": {"sha": "b" * 40}}]), \
+                patch.object(a, "publication_missing", return_value=pair):
+            with self.assertRaisesRegex(ValueError, "Main changed"):
+                a.discover("synthetic", publication_run="11")
+
     def test_job_log_uses_shared_client_and_falls_back_only_for_missing_step(self):
         with patch.object(a, "github_read", side_effect=[self.api_error(404), b"job log"]) as read:
             self.assertEqual(a.job_log(456, 9, "synthetic"), "job log")

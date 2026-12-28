@@ -399,7 +399,14 @@ def publication_missing(run, job_name, steps, token=""):
     return log_pairs(job_log(job["id"], failed[0]["number"], token))
 
 
-def discover(token=""):
+def discover(token="", *, publication_run=""):
+    """Optionally bind discovery to a single owner publication incident.
+
+    The manual fallback can still inspect both channels. A supplied run ID
+    never selects another run or lets a caller supply package names.
+    """
+    require(not publication_run or re.fullmatch(r"[1-9][0-9]*", publication_run),
+            "Invalid publication run ID")
     current = api("branches/main", token)["commit"]["sha"]
     require(re.fullmatch(r"[a-f0-9]{40}", current), "Invalid main identity")
     result = set()
@@ -412,6 +419,24 @@ def discover(token=""):
         if not eligible:
             continue
         run = max(eligible, key=lambda x: x["id"])
+        if publication_run:
+            if str(run["id"]) != publication_run:
+                continue
+            expected = 318911668 if job_name == "publish-edge" else 436266769
+            require(run["workflow_id"] == expected
+                    and run["repository"]["id"] == run["head_repository"]["id"] == 1309214441
+                    and run["event"] == "workflow_dispatch" and run["run_attempt"] == 1
+                    and run["actor"]["id"] == run["triggering_actor"]["id"] == 16572400
+                    and run["status"] == "completed" and run["conclusion"] == "failure",
+                    "Untrusted publication incident")
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(run["created_at"])
+            require(0 <= age.total_seconds() <= 86400, "Expired publication incident")
+            result = publication_missing(run, job_name, steps, token)
+            require(result and len(result) <= MAX_PAIRS, "Missing or excessive publication evidence")
+            require(api("branches/main", token)["commit"]["sha"] == current,
+                    "Main changed during discovery")
+            print(f"Inspected exact publication run {run['id']}")
+            return result
         if run["conclusion"] != "failure":
             continue
         if job_name == "publish":
@@ -419,6 +444,7 @@ def discover(token=""):
                     and run["run_attempt"] == 1, "Unexpected Stable publisher identity")
         result.update(publication_missing(run, job_name, steps, token))
         print(f"Inspected trusted publication run {run['id']}")
+    require(not publication_run, "Publication incident is no longer current")
     require(len(result) <= MAX_PAIRS, "Too many missing identities")
     return result
 
@@ -1004,7 +1030,8 @@ def main():
     if args.distribution == "debian" and args.mode == "prepare" and not (args.package or args.pairs_json):
         parser.error("Debian preparation requires explicit package/version or batch")
     if args.mode == "probe":
-        found = discover(os.environ.get("DISCOVERY_TOKEN", ""))
+        found = discover(os.environ.get("DISCOVERY_TOKEN", ""),
+                         publication_run=os.environ.get("PUBLICATION_RUN", ""))
         found = sorted(found - discovery_catalog_pairs(found)) if found else []
         print("Public discovery:", found)
         if os.environ.get("GITHUB_OUTPUT"):

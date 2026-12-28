@@ -45,6 +45,10 @@ on:
         description: "Discover/check only; no source download or write"
         type: boolean
         default: false
+      publication_run:
+        description: "Optional exact Remote Dev owner incident for Ubuntu discovery"
+        type: string
+        default: ""
   schedule:
     - cron: "17 3 * * 1" # Weekly historical availability; read-only.
 
@@ -84,8 +88,13 @@ jobs:
           SNAPSHOT: ${{ inputs.snapshot }}
           DEBIAN_APPROVAL: ${{ inputs.debian_approval }}
           DRY_RUN: ${{ inputs.dry_run }}
+          PUBLICATION_RUN: ${{ inputs.publication_run }}
         run: |
           set -euo pipefail
+          if [[ -n "$PUBLICATION_RUN" ]]; then
+            [[ "$DISTRIBUTION" == ubuntu && -z "$PACKAGE" && -z "$VERSION" && -z "$SNAPSHOT" &&
+               -z "$POCKET" && -z "$COMPONENT" && "$PUBLICATION_RUN" =~ ^[1-9][0-9]*$ ]]
+          fi
           case "$DISTRIBUTION" in
             ubuntu)
               case "$POCKET" in
@@ -132,6 +141,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.distribution == 'ubuntu' && inputs.package == '' && inputs.version == ''
         env:
           DISCOVERY_TOKEN: ${{ github.token }}
+          PUBLICATION_RUN: ${{ inputs.publication_run }}
         run: python3 scripts/archive_ubuntu.py probe
 
   archive:
