@@ -1389,6 +1389,9 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("DISCOVERED: ${{ needs.test.outputs.pairs }}", writer)
         self.assertIn("github.actor_id == '16572400'", archive)
         self.assertIn("github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID", archive)
+        app = archive.split("github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID", 1)[1]
+        self.assertIn("github.triggering_actor == github.actor && github.run_attempt == 1", app)
+        self.assertIn("inputs.publication_run != '' && needs.test.outputs.revision != ''", app)
         self.assertIn("inputs.distribution == 'ubuntu'", archive)
         self.assertIn("inputs.debian_pairs_json == ''", archive)
         self.assertIn("inputs.reconcile_public == ''", archive)
