@@ -1,0 +1,72 @@
+from datetime import datetime, timedelta, timezone
+import unittest
+
+import preview_publication_delta as preview
+
+
+class PublicationDelta(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+        self.revision = "a" * 40
+        self.changes = (("bash", "5.3-2ubuntu1"), ("glibc", "2.43-2ubuntu2.9"))
+        self.images = ("sha256:" + "b" * 64, "sha256:" + "c" * 64)
+        self.request = dict(consumer="Remote", channel="edge", revision=self.revision,
+                            run=17, images=self.images, sources=self.changes,
+                            policy_sha256="d" * 64, candidate_sha256="e" * 64)
+        workflow, path = preview.WORKFLOWS["edge"]
+        self.run_data = dict(id=17, repository={"id": preview.REMOTE},
+                             head_repository={"id": preview.REMOTE, "full_name": preview.CONSUMER},
+                             head_sha=self.revision, head_branch="main", workflow_id=workflow, path=path,
+                             actor={"id": preview.OWNER}, triggering_actor={"id": preview.OWNER},
+                             event="workflow_dispatch", status="in_progress", run_attempt=1,
+                             created_at=self.now.isoformat())
+        self.evidence = dict(self.request, attempt=1)
+        self.args = dict(request=self.request, run=self.run_data, evidence=self.evidence,
+                         main=self.revision, now=self.now, covered={self.changes[0]: "1" * 64},
+                         approved={self.changes[1]: "2" * 64})
+
+    def check(self, **diff):
+        return preview.preview(**{**self.args, **diff})
+
+    def test_exact_delta(self):
+        self.assertEqual(self.check(covered={**self.args["covered"], **self.args["approved"]}), ("covered", ()))
+        self.assertEqual(self.check(approved={}), ("manual-review", self.changes[1:]))
+        state, (fingerprint, delta) = self.check()
+        self.assertEqual((state, delta), ("review-only", self.changes[1:]))
+        self.assertEqual(len(fingerprint), 64)
+        self.assertEqual(self.check(), self.check())
+
+    def test_stable_requires_exact_accepted_edge(self):
+        workflow, path = preview.WORKFLOWS["stable"]
+        run = dict(self.run_data, workflow_id=workflow, path=path)
+        request = dict(self.request, channel="stable")
+        for accepted in (None, (self.revision, self.images[::-1]), ("f" * 40, self.images)):
+            with self.assertRaises(ValueError):
+                self.check(run=run, request=request, evidence=dict(request, attempt=1, accepted_edge=accepted))
+        evidence = dict(request, attempt=1, accepted_edge=(self.revision, self.images))
+        self.assertEqual(self.check(run=run, request=request, evidence=evidence)[0], "review-only")
+
+    def test_reject_confused_origin(self):
+        for change in (dict(id=18), dict(run_attempt=2), dict(event="push"), dict(event="schedule"),
+                       dict(status="completed"), dict(path="other"), dict(head_branch="dev"),
+                       dict(triggering_actor={"id": 367443821}), dict(repository={"id": 1}),
+                       dict(head_repository={"id": 1}), dict(workflow_id=42)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(run={**self.run_data, **change})
+        for change in (dict(busy=True), dict(main="f" * 40), dict(now=self.now + timedelta(hours=25))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(**change)
+
+    def test_reject_stale_or_arbitrary_evidence(self):
+        for change in (dict(consumer="News"), dict(channel="beta"), dict(run=True), dict(extra=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(request={**self.request, **change})
+        for change in (dict(sources=self.changes * 2), dict(sources=self.changes[:1]), dict(attempt=2),
+                       dict(candidate_sha256="0" * 64), dict(images=self.images[::-1]),
+                       dict(policy_sha256="f" * 64), dict(run=18), dict(channel="stable")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(evidence={**self.evidence, **change})
+
+
+if __name__ == "__main__":
+    unittest.main()
