@@ -614,6 +614,16 @@ class ArchiveTests(unittest.TestCase):
         with patch.object(a, "api", side_effect=[main, *histories, main]):
             self.assertEqual(a.recheck_incident("synthetic", "11", source), (edge, 4))
 
+        def replies():
+            yield main
+            yield from histories
+            edge["created_at"] = "2020-01-01T00:00:00Z"
+            yield main
+
+        with patch.object(a, "api", side_effect=replies()):
+            with self.assertRaisesRegex(ValueError, "Expired publication incident"):
+                a.recheck_incident("synthetic", "11", source)
+
     def test_incident_budget_checked_before_any_new_or_resumed_draft_write(self):
         expected = {f"asset-{i}": (1, "a" * 64) for i in range(8)}
         draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
@@ -1451,6 +1461,9 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("github.actor_id == '16572400'", archive)
         self.assertIn("github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID", archive)
         app = archive.split("github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID", 1)[1]
+        self.assertIn("github.triggering_actor == github.actor && github.run_attempt == 1 && "
+                      "inputs.publication_run != '' && needs.test.outputs.revision != '' &&",
+                      " ".join(app.split()))
         self.assertIn("github.triggering_actor == github.actor && github.run_attempt == 1", app)
         self.assertIn("inputs.publication_run != '' && needs.test.outputs.revision != ''", app)
         self.assertIn("inputs.distribution == 'ubuntu'", archive)

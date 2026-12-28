@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 import unittest
 
 import preview_publication_delta as preview
@@ -60,6 +61,9 @@ class PublicationDelta(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.check(run=run, request=request, evidence=dict(request, attempt=1, accepted_edge=accepted))
         evidence = dict(request, attempt=1, accepted_edge=(self.revision, self.images))
+        converted = json.loads(json.dumps(dict(run=dict(run, path=path + "@refs/heads/main"),
+                                               request=request, evidence=evidence)))
+        self.assertEqual(self.check(**converted)[0], "review-only")
         self.assertEqual(self.check(run=run, request=request, evidence=evidence)[0], "review-only")
 
     def test_exact_bounds(self):

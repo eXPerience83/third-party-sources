@@ -30,7 +30,7 @@ def preview(request, run, evidence, *, main, now, covered, approved, busy=False)
     workflow_id, path = WORKFLOWS[request["channel"]]
     require(run["repository"]["id"] == run["head_repository"]["id"] == REMOTE
             and run["head_repository"]["full_name"] == CONSUMER
-            and run["workflow_id"] == workflow_id and run["path"] == path
+            and run["workflow_id"] == workflow_id and run["path"].split("@")[0] == path
             and run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
             and run["actor"]["id"] == run["triggering_actor"]["id"] == OWNER
             and type(run["run_attempt"]) is int and run["run_attempt"] == 1 and run["id"] == request["run"] > 0
@@ -52,7 +52,10 @@ def preview(request, run, evidence, *, main, now, covered, approved, busy=False)
                     for key in ("policy_sha256", "candidate_sha256")),
             "Candidate or policy evidence differs")
     if request["channel"] == "stable":
-        require(evidence["accepted_edge"] == (main, request["images"]), "Accepted Edge differs")
+        edge = evidence["accepted_edge"]
+        require(isinstance(edge, (list, tuple)) and len(edge) == 2 and edge[0] == main
+                and isinstance(edge[1], (list, tuple)) and tuple(edge[1]) == tuple(request["images"]),
+                "Accepted Edge differs")
     records = evidence["sources"]
     require(isinstance(records, (list, tuple)) and records == request["sources"]
             and all(isinstance(item, (list, tuple)) and len(item) == 2

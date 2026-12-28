@@ -474,6 +474,7 @@ def recheck_incident(token, publication_run, current):
     require(len(matches) == 1, "Publication incident is no longer current")
     verify_incident(matches[0], publication_run, current)
     require(api("branches/main", token)["commit"]["sha"] == current, "Main changed during discovery")
+    verify_incident(matches[0], publication_run, current)
     return matches[0], pages + 2
 
 
