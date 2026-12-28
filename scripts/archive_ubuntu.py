@@ -818,11 +818,22 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
             + "\n".join(origins) + "\nThird-party licenses remain applicable.")
     if recheck is not None and (existing is None or existing["draft"]):
         uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
+        remaining = len(expected.keys() - uploaded) + int(existing is None)
         reads = recheck()
-        check_incident_budget(len(expected.keys() - uploaded) + int(existing is None), reads)
+        check_incident_budget(remaining, reads)
+
+        def verify_write():
+            nonlocal reads, remaining
+            current = recheck()
+            if current > reads:
+                reads = current
+                check_incident_budget(remaining, reads)
+                require(recheck() <= reads, "Publisher history grew during budget review")
+            remaining -= 1
+
     if existing is None:
         if recheck is not None:
-            recheck()
+            verify_write()
         existing = json.loads(command(
             "gh", "api", "--method", "POST", f"repos/{REPO}/releases",
             "-f", f"tag_name={tag}", "-f", f"target_commitish={os.environ['GITHUB_SHA']}",
@@ -851,7 +862,7 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
         if name not in assets:
             require(existing["draft"], "Public release incomplete; manual review required")
             if recheck is not None:
-                recheck()
+                verify_write()
             assets[name] = json.loads(command(
                 "gh", "api", "--method", "POST",
                 f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?name={name}",
@@ -861,7 +872,7 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
         # A retry may have uploaded the manifest before the description was updated.
         refresh = distribution == "debian" and existing.get("body") != body
         if recheck is not None:
-            recheck()
+            verify_write()
         actual = json.loads(command(
             "gh", "api", "--method", "PATCH", f"repos/{REPO}/releases/{release_id}",
             "-F", "draft=false", "-f", "make_latest=false",
@@ -886,21 +897,28 @@ def recover_manifest(tag, prepared, catalog, existing, *, distribution):
         raw = read(f"{RELEASES}/{tag}/source-files.tsv")
     records = parse_file_manifest(raw, distribution=distribution)
     require(records.keys() == prepared.keys(), "Published source identities differ")
-    known = {entry["release_tag"]: entry for entry in published_entries(catalog, distribution)
-             if entry["scope"] == "installed-source-files"}
-    reused = {}
     for identity, files in records.items():
         expected = prepared[identity]
         require(files.keys() == expected.keys(), "Published source filenames differ")
         for name, (size, digest, release) in files.items():
             require((size, digest) == expected[name][:2], "Published source file differs")
+    verify_reused_locators(tag, records, catalog, distribution)
+    return raw, records
+
+
+def verify_reused_locators(tag, records, catalog, distribution):
+    """Only depend on a locator already admitted by a verified direct manifest."""
+    known = {entry["release_tag"]: entry for entry in published_entries(catalog, distribution)
+             if entry["scope"] == "installed-source-files"}
+    reused = {}
+    for files in records.values():
+        for size, digest, release in files.values():
             require(release == tag or release in known, "Unknown published source locator")
             if release != tag:
                 if release not in reused:
                     prior = direct_records(known[release])
                     reused[release] = {data for row in prior.values() for data in row.values()}
                 require((size, digest, release) in reused[release], "Unverified published source locator")
-    return raw, records
 
 
 def debian_scope_hash(review, scope, selected):
@@ -1002,6 +1020,7 @@ def reconcile_public_ubuntu(out, reference):
     require(0 < len(records) <= MAX_PAIRS and source_set_tag(records) == tag,
             "Unexpected Ubuntu release identities")
     require(not discovery_catalog_pairs(set(records)), "Ubuntu release overlaps the current catalog")
+    verify_reused_locators(tag, records, json.loads(Path("catalog.json").read_text()), "ubuntu")
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
         env = apt_environment(scratch, os.environ.get("SNAPSHOT", ""), "", "")

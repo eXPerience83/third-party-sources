@@ -645,6 +645,16 @@ class ArchiveTests(unittest.TestCase):
             budget.assert_called_once_with(2, 7)
             command.assert_not_called()
 
+    def test_growing_history_reprices_remaining_checks_before_writing(self):
+        draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
+        with (patch.object(a, "command") as command, patch.object(a, "check_incident_budget") as budget):
+            check = MagicMock(side_effect=[7, 8, 9])
+            with self.assertRaisesRegex(ValueError, "history grew"):
+                a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
+                                 existing=draft, recheck=check)
+            self.assertEqual(budget.call_args_list, [call(1, 7), call(1, 8)])
+            command.assert_not_called()
+
     def test_interrupted_draft_rechecks_before_upload_and_before_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1198,6 +1208,19 @@ class ArchiveTests(unittest.TestCase):
             with patch.dict(os.environ, {"DEBIAN_APPROVAL": ""}):
                 reject([])
                 self.assertEqual(list(read.side_effect), [])
+
+    def test_owner_reconciliation_rejects_an_uncataloged_donor_before_staging(self):
+        tag = a.source_set_tag({("demo", "1")})
+        donor = a.source_set_tag({("demo", "2")})
+        raw = (f"demo\t1\tdemo.dsc\t10\t{'b' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t20\t{'a' * 64}\t{donor}\n").encode()
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(a, "read", return_value=raw),
+              patch.object(a, "discovery_catalog_pairs", return_value=set()),
+              patch.object(a, "apt_environment") as apt,
+              patch.object(Path, "read_text", return_value='{"schema_version":1,"sets":[]}')):
+            with self.assertRaisesRegex(ValueError, "Unknown published source locator"):
+                a.reconcile_public_ubuntu(Path(tmp) / "new", f"{tag}@{hashlib.sha256(raw).hexdigest()}")
+            apt.assert_not_called()
 
     def test_existing_public_ubuntu_release_requires_exact_owner_reconciliation(self):
         tag = a.source_set_tag({("demo", "1")})
