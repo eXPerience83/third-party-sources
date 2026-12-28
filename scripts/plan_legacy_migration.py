@@ -37,11 +37,12 @@ def sum_records(raw):
 
 # The original operator-created archive predates the automated writer.
 ORIGINAL_TAG = "ubuntu-2406eb4b31c6"
+DIRECTORY_TAG = "ubuntu-7fe494b8b3cf"
 
 
 def legacy_folder(entry, identity):
     name, version = pair(*identity)
-    if entry["release_tag"] == ORIGINAL_TAG:
+    if entry["release_tag"] in (ORIGINAL_TAG, DIRECTORY_TAG):
         return f"packages/{name}/{version}"
     return f"{name}_{version.replace(':', '_')}"
 
@@ -49,7 +50,7 @@ def legacy_folder(entry, identity):
 def member_location(entry, path):
     folder, sep, name = path.rpartition("/")
     require(sep and SAFE_FILE.fullmatch(name), "Unexpected, unsafe or duplicate tar member")
-    if entry["release_tag"] == ORIGINAL_TAG:
+    if entry["release_tag"] in (ORIGINAL_TAG, DIRECTORY_TAG):
         parts = folder.split("/")
         require(len(parts) == 3 and parts[0] == "packages",
                 "Unexpected, unsafe or duplicate tar member")
@@ -85,6 +86,12 @@ def estimate(entry, directory, checksum_digest, reusable):
     # The original per-file list is not separately pinned. Every listed byte
     # and member must match the independently pinned complete tar below.
     identities = parse_pairs(raw_pairs)
+    # This release has explicit directory entries for the exact declared
+    # packages. They are never extracted or counted as source files.
+    directories = set()
+    if tag == DIRECTORY_TAG:
+        directories = {"packages", *(f"packages/{name}" for name, _ in identities),
+                       *(legacy_folder(entry, identity) for identity in identities)}
     file_sums = sum_records(raw_files)
     require(len(file_sums) <= 8192, "Too many legacy source files")
     archive = directory / archive_name
@@ -95,9 +102,24 @@ def estimate(entry, directory, checksum_digest, reusable):
     groups = {}
     descriptors = {}
     seen = set()
+    embedded = {"source-pairs.tsv": raw_pairs, "SOURCE-SHA256SUMS": raw_files} if original else {}
     total = 0
     with tarfile.open(archive, "r:") as source:
         for member in source:
+            if member.name in embedded:
+                # Require the initial tar's metadata to match the external copies.
+                data = embedded.pop(member.name)
+                require(member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                        and not member.issparse() and member.size == len(data),
+                        "Unexpected embedded metadata")
+                with source.extractfile(member) as stream:
+                    require(stream.read() == data, "Embedded legacy metadata mismatch")
+                continue
+            if member.isdir():
+                require(member.name in directories and member.size == 0
+                        and not member.issparse(), "Unexpected legacy directory")
+                directories.remove(member.name)
+                continue
             folder, name = member_location(entry, member.name)
             require(member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()
                     and member.name in file_sums and member.name not in seen,
