@@ -36,8 +36,7 @@ def candidate(token, now=None, *, publication_run=""):
     if publication_run:
         missing = archive.discover(token, publication_run=publication_run)
         ready = missing <= archive.catalog_pairs(current_catalog(token))
-        archive.require(archive.api("branches/main", token)["commit"]["sha"] == source,
-                        "Main changed during archive review")
+        archive.recheck_incident(token, publication_run, source)
         return int(publication_run), source, 1, ready
     runs = archive.api(f"actions/workflows/{WORKFLOW}/runs?branch=main&per_page=5", token)["workflow_runs"]
     eligible = [r for r in runs if trusted_run(r, source)]

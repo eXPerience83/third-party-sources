@@ -3,7 +3,7 @@ import unittest
 import os
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
+from unittest.mock import call, patch
 import recover_edge as r
 
 NOW = datetime(2026, 12, 7, 19, 0, tzinfo=timezone.utc)
@@ -34,18 +34,30 @@ class RecoveryTests(unittest.TestCase):
     def test_exact_run_is_rechecked_against_the_current_catalog_and_main(self):
         main = {"commit": {"sha": SHA}}
         for available in (set(), {PAIR}):
-            with patch.object(r.archive, "api", side_effect=[main, main]), \
+            with patch.object(r.archive, "api", side_effect=[main, main, {}]), \
                     patch.object(r.archive, "discover", return_value={PAIR}) as inspect, \
+                    patch.object(r.archive, "verify_incident") as verify, \
                     patch.object(r, "current_catalog", return_value={}), \
                     patch.object(r.archive, "catalog_pairs", return_value=available):
                 result = r.candidate("synthetic", NOW, publication_run="123")
                 self.assertEqual(result, (123, SHA, 1, bool(available)))
-                inspect.assert_called_once_with("synthetic", publication_run="123")
+                self.assertEqual(inspect.call_args_list, [
+                    call("synthetic", publication_run="123"),
+                    call("synthetic", publication_run="123", verify_only=True)])
+                verify.assert_called_once_with({}, "123", SHA)
         with patch.object(r.archive, "api", side_effect=[main, {"commit": {"sha": "b" * 40}}]), \
                 patch.object(r.archive, "discover", return_value={PAIR}), \
                 patch.object(r, "current_catalog", return_value={}), \
                 patch.object(r.archive, "catalog_pairs", return_value={PAIR}):
             with self.assertRaisesRegex(ValueError, "Main changed"):
+                r.candidate("synthetic", NOW, publication_run="123")
+        with patch.object(r.archive, "api", side_effect=[main, main, run(run_attempt=2, workflow_id=318911668,
+                repository={"id": 1309214441}, head_repository={"id": 1309214441, "full_name": r.archive.CONSUMER},
+                actor={"id": 16572400}, triggering_actor={"id": 16572400}, event="workflow_dispatch")]), \
+                patch.object(r.archive, "discover", return_value={PAIR}), \
+                patch.object(r, "current_catalog", return_value={}), \
+                patch.object(r.archive, "catalog_pairs", return_value={PAIR}):
+            with self.assertRaisesRegex(ValueError, "Untrusted publication incident"):
                 r.candidate("synthetic", NOW, publication_run="123")
 
     def test_ready_only_when_all_sources_verified(self):
