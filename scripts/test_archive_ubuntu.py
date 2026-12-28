@@ -1181,6 +1181,27 @@ class ArchiveTests(unittest.TestCase):
                 reject([])
                 self.assertEqual(list(read.side_effect), [])
 
+    def test_ubuntu_draft_reuses_original_verified_locators(self):
+        wanted = ("demo", "1")
+        tag = a.source_set_tag({wanted})
+        other = a.source_set_tag({("demo", "2")})
+        digest = "a" * 64
+        raw = (f"demo\t1\tdemo.dsc\t10\t{'b' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t20\t{digest}\t{tag}\n").encode()
+        prepared = a.parse_file_manifest(raw.replace(tag.encode(), other.encode()))
+        asset = dict(id=19, name="source-files.tsv", size=len(raw), state="uploaded",
+                     digest="sha256:" + hashlib.sha256(raw).hexdigest())
+        draft = dict(id=123, tag_name=tag, draft=True, assets=[asset])
+        catalog = {"schema_version": 1, "sets": []}
+        with patch.object(a, "command", return_value=raw.decode()) as read:
+            previous, records = a.recover_manifest(tag, prepared, catalog, draft, distribution="ubuntu")
+            self.assertEqual(previous, raw)
+            self.assertEqual(records[wanted]["demo.tar.gz"], (20, digest, tag))
+            self.assertNotIn("--method", read.call_args.args)
+            prepared[wanted]["demo.tar.gz"] = (20, "d" * 64, other)
+            with self.assertRaisesRegex(ValueError, "Published source file differs"):
+                a.recover_manifest(tag, prepared, catalog, draft, distribution="ubuntu")
+
     @patch.object(a, "verify_debian_approval")
     def test_resume_debian_after_reuse_map_changes(self, approval):
         class Response(io.BytesIO):

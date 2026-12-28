@@ -24,7 +24,8 @@ def preview(request, run, evidence, *, main, now, covered, approved, busy=False)
     require(set(request) == {"consumer", "channel", "revision", "run", "images", "sources",
                              "policy_sha256", "candidate_sha256"}
             and request["consumer"] == evidence["consumer"] == "Remote"
-            and type(request["run"]) is int and request["channel"] in WORKFLOWS,
+            and type(request["run"]) is int and isinstance(request["channel"], str)
+            and request["channel"] in WORKFLOWS,
             "Unexpected consumer or request")
     workflow_id, path = WORKFLOWS[request["channel"]]
     require(run["repository"]["id"] == run["head_repository"]["id"] == REMOTE

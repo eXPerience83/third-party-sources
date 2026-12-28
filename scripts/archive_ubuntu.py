@@ -847,7 +847,7 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
                 and actual["draft"] is False, "Release publication not confirmed")
 
 
-def recover_debian_manifest(tag, prepared, catalog, existing):
+def recover_manifest(tag, prepared, catalog, existing, *, distribution):
     """Keep the original locators of an interrupted public release or draft."""
     if existing["draft"]:
         assets = [item for item in existing["assets"] if item["name"] == "source-files.tsv"]
@@ -861,9 +861,10 @@ def recover_debian_manifest(tag, prepared, catalog, existing):
                 "Draft manifest differs")
     else:
         raw = read(f"{RELEASES}/{tag}/source-files.tsv")
-    records = parse_file_manifest(raw, distribution="debian")
+    records = parse_file_manifest(raw, distribution=distribution)
     require(records.keys() == prepared.keys(), "Published source identities differ")
-    known = {entry["release_tag"]: entry for entry in published_entries(catalog, "debian")}
+    known = {entry["release_tag"]: entry for entry in published_entries(catalog, distribution)
+             if entry["scope"] == "installed-source-files"}
     reused = {}
     for identity, files in records.items():
         expected = prepared[identity]
@@ -1053,14 +1054,14 @@ def publish(out, *, distribution="ubuntu"):
         require(existing["tag_name"] == tag and type(existing["draft"]) is bool,
                 "Unexpected release identity")
     uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
-    resume = distribution == "debian" and bool(uploaded)
+    resume = bool(uploaded) and not reconcile
     public = existing is not None and not existing["draft"]
     if reconcile:
         require(public and reconcile == f"{tag}@{plan['manifest_sha256']}",
                 "Reconciliation requires the exact public Ubuntu release")
     if resume:
         prepared = records
-        raw, records = recover_debian_manifest(tag, prepared, catalog, existing)
+        raw, records = recover_manifest(tag, prepared, catalog, existing, distribution=distribution)
         plan["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
     if distribution == "debian":
         verify_debian_approval(tag, raw=raw, catalog=catalog, origins=plan["origins"])
@@ -1086,7 +1087,7 @@ def publish(out, *, distribution="ubuntu"):
                 require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
                         and sha(local) == digest, "Prepared source asset differs")
             expected[name] = (size, digest)
-        elif distribution == "debian" and not public:
+        elif (distribution == "debian" or resume) and not public:
             # Validate an existing public asset before linking it in a new release.
             download(f"{RELEASES}/{release}/sha256-{digest}", None, size, digest)
     directions = ["Download each file for the required exact version, saving it under its native name.",
@@ -1113,8 +1114,9 @@ def publish(out, *, distribution="ubuntu"):
             _, digest, release = files[dsc]
             verify_dsc(wanted, {n: (size, h) for n, (size, h, _) in files.items()},
                        root / f"{release}-{digest}", native_name=dsc)
-    if recheck is not None:
-        recheck()
+    # The release is already public and verified. Complete its catalog entry
+    # even if a newer Remote run starts after the last pre-publication check.
+    # The non-forced push still rejects a changed Sources main.
     plan.pop("origins")
     plan["public_download_verified_on"] = datetime.now(timezone.utc).date().isoformat()
     label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"

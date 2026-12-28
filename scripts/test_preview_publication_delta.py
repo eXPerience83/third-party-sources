@@ -46,6 +46,17 @@ class PublicationDelta(unittest.TestCase):
         evidence = dict(request, attempt=1, accepted_edge=(self.revision, self.images))
         self.assertEqual(self.check(run=run, request=request, evidence=evidence)[0], "review-only")
 
+    def test_exact_bounds(self):
+        for count, result in ((5, "review-only"), (6, "manual-review")):
+            pairs = tuple(("demo", str(i)) for i in range(count))
+            self.assertEqual(self.check(request=dict(self.request, sources=pairs),
+                                        evidence=dict(self.evidence, sources=pairs),
+                                        covered={}, approved={pair: "1" * 64 for pair in pairs})[0], result)
+        boundary = self.now - timedelta(hours=24)
+        self.assertEqual(self.check(run=dict(self.run_data, created_at=boundary.isoformat()))[0], "review-only")
+        with self.assertRaisesRegex(ValueError, "Stale publication"):
+            self.check(run=dict(self.run_data, created_at=(boundary - timedelta(seconds=1)).isoformat()))
+
     def test_reject_confused_origin(self):
         for change in (dict(id=18), dict(run_attempt=2), dict(run_attempt=True), dict(event="push"), dict(event="schedule"),
                        dict(status="completed"), dict(path="other"), dict(head_branch="dev"),
@@ -58,7 +69,8 @@ class PublicationDelta(unittest.TestCase):
                 self.check(**change)
 
     def test_reject_stale_or_arbitrary_evidence(self):
-        for change in (dict(consumer="News"), dict(channel="beta"), dict(run=True), dict(extra=True)):
+        for change in (dict(consumer="News"), dict(channel="beta"), dict(channel=[]),
+                       dict(channel={}), dict(run=True), dict(extra=True)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.check(request={**self.request, **change})
         for change in (dict(sources=self.changes * 2), dict(sources=self.changes[:1]), dict(attempt=2), dict(attempt=True),
