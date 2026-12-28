@@ -42,16 +42,23 @@ def preview(request, run, evidence, *, main, now, covered, approved, busy=False)
             "Stale publication")
     require(evidence["run"] == run["id"] and type(evidence["attempt"]) is int and evidence["attempt"] == 1
             and evidence["revision"] == main and evidence["channel"] == request["channel"]
-            and evidence["images"] == request["images"] and len(evidence["images"]) == 2
-            and all(re.fullmatch("sha256:[a-f0-9]{64}", digest) for digest in evidence["images"])
+            and isinstance(evidence["images"], (list, tuple)) and evidence["images"] == request["images"]
+            and len(evidence["images"]) == 2
+            and all(isinstance(digest, str) and re.fullmatch("sha256:[a-f0-9]{64}", digest)
+                    for digest in evidence["images"])
             and evidence["policy_sha256"] == request["policy_sha256"]
             and evidence["candidate_sha256"] == request["candidate_sha256"]
             and all(HASH.fullmatch(request[key]) for key in ("policy_sha256", "candidate_sha256")),
             "Candidate or policy evidence differs")
     if request["channel"] == "stable":
         require(evidence["accepted_edge"] == (main, request["images"]), "Accepted Edge differs")
-    pairs = tuple(pair(*item) for item in evidence["sources"])
-    require(pairs and pairs == tuple(sorted(set(pairs))) == request["sources"],
+    records = evidence["sources"]
+    require(isinstance(records, (list, tuple)) and records == request["sources"]
+            and all(isinstance(item, (list, tuple)) and len(item) == 2
+                    and all(isinstance(value, str) for value in item) for item in records),
+            "Invalid source records")
+    pairs = tuple(pair(*item) for item in records)
+    require(pairs and pairs == tuple(sorted(set(pairs))),
             "Source identity mismatch")
     require(all(HASH.fullmatch(value) for table in (covered, approved) for value in table.values()),
             "Invalid source evidence")

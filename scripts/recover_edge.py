@@ -76,7 +76,11 @@ def main():
         print("No eligible Edge retry.")
         return
     run_id, source, attempt, ready = result
-    key = "run_id" if ready else "archive_run_id"
+    # Exact incidents end with owner handoff for both channels. Only legacy
+    # Edge inspection can expose the retry-oriented output.
+    key = "archive_run_id"
+    if ready:
+        key = "ready_run_id" if publication_run else "run_id"
     if ready:
         print(f"Verified sources available; publication run {run_id}, attempt {attempt}, source {source}")
     else:

@@ -36,6 +36,7 @@ POCKETS = ("resolute-updates", "resolute-security", "resolute")
 COMPONENTS = ("main", "universe")
 DEBIAN_POCKETS = ("trixie", "trixie-updates", "trixie-security")
 DEBIAN_KEYRING = "/usr/share/keyrings/debian-archive-keyring.gpg"
+PUBLISHERS = {"publish-edge-amd64.yml": 318911668, "release-stable-amd64.yml": 436266769}
 WORKFLOWS = {
     "publish-edge-amd64.yml": ("publish-edge", "Build untagged edge base candidate",
                                "Build untagged edge Remote Dev candidate"),
@@ -370,6 +371,7 @@ def catalog_pairs(catalog=None, *, reusable=None, distribution="ubuntu", request
 def log_pairs(log):
     """Only parse the native gate's explicit unmatched diagnostic; never execute log text."""
     result = None
+    totals = None
     block = set()
     expected = None
     for line in log.splitlines():
@@ -388,7 +390,10 @@ def log_pairs(log):
                 require(result is None or result == block, "Conflicting source diagnostics")
                 result, expected = block, None
         elif header:
-            expected = int(header[2]) - int(header[1])
+            counts = (int(header[1]), int(header[2]))
+            require(totals is None or totals == counts, "Conflicting source diagnostics")
+            totals = counts
+            expected = counts[1] - counts[0]
             require(0 < expected <= MAX_PAIRS, "Invalid or excessive missing identities; use manual review")
             block = set()
         elif msg.startswith("Unmatched source: ") and result is not None:
@@ -416,8 +421,7 @@ def publication_missing(run, job_name, steps, token=""):
 def verify_incident(run, publication_run, current):
     """Revalidate the original attempt after any blocking catalog or asset operation."""
     path = run["path"].split("@")[0]
-    workflow = {".github/workflows/publish-edge-amd64.yml": 318911668,
-                ".github/workflows/release-stable-amd64.yml": 436266769}
+    workflow = {".github/workflows/" + name: number for name, number in PUBLISHERS.items()}
     require(str(run["id"]) == publication_run and run["head_sha"] == current
             and run["head_branch"] == "main" and run["workflow_id"] == workflow.get(path)
             and run["repository"]["id"] == run["head_repository"]["id"] == 1309214441
@@ -432,65 +436,70 @@ def verify_incident(run, publication_run, current):
 
 
 def check_publishers_idle(token):
-    """Include older reruns and previous revisions outside the recent history page."""
-    for status in ("queued", "in_progress", "requested", "waiting", "pending"):
-        data = api(f"actions/runs?status={status}&per_page=100", token)
-        runs = data["workflow_runs"]
-        require(type(data["total_count"]) is int and data["total_count"] == len(runs) <= 100
-                and len({run["id"] for run in runs}) == len(runs), "Incomplete active run listing")
-        for run in runs:
-            require(run["workflow_id"] not in (318911668, 436266769)
-                    and run["path"].split("@")[0] not in {f".github/workflows/{name}" for name in WORKFLOWS},
-                    "Another publication is pending or active")
+    """Use complete unfiltered histories, including older reruns on other revisions."""
+    latest = {}
+    pages = 0
+    for workflow, workflow_id in PUBLISHERS.items():
+        seen = set()
+        total = None
+        for page in range(1, 11):
+            data = api(f"actions/workflows/{workflow_id}/runs?per_page=100&page={page}", token)
+            pages += 1
+            runs = data["workflow_runs"]
+            if total is None:
+                total = data["total_count"]
+            require(type(total) is int and 0 <= total < 1000 and data["total_count"] == total
+                    and len(runs) == min(100, total - len(seen)), "Incomplete publisher history")
+            for run in runs:
+                require(type(run["id"]) is int and run["id"] > 0 and run["id"] not in seen
+                        and run["workflow_id"] == workflow_id
+                        and run["path"].split("@")[0] == ".github/workflows/" + workflow,
+                        "Inconsistent publisher history")
+                seen.add(run["id"])
+                require(run["status"] == "completed", "Another publication is pending or active")
+                if run["head_branch"] == "main" and run["id"] > latest.get(workflow, {}).get("id", 0):
+                    latest[workflow] = run
+            if len(seen) == total:
+                break
+    return latest, pages
 
 
 def recheck_incident(token, publication_run, current):
+    """Return the checked publisher and exact cost of this full read-only pass."""
+    require(re.fullmatch(r"[1-9][0-9]*", publication_run), "Invalid publication run ID")
     require(api("branches/main", token)["commit"]["sha"] == current,
             "Main changed during archive review")
-    verify_incident(api(f"actions/runs/{publication_run}", token), publication_run, current)
-    discover(token, publication_run=publication_run, verify_only=True)
+    latest, pages = check_publishers_idle(token)
+    matches = [run for run in latest.values() if str(run["id"]) == publication_run]
+    require(len(matches) == 1, "Publication incident is no longer current")
+    verify_incident(matches[0], publication_run, current)
+    require(api("branches/main", token)["commit"]["sha"] == current, "Main changed during discovery")
+    return matches[0], pages + 2
 
 
-def discover(token="", *, publication_run="", verify_only=False):
-    """Optionally bind discovery to a single owner publication incident.
-
-    The manual fallback can still inspect both channels. A supplied run ID
-    never selects another run or lets a caller supply package names.
-    """
-    require(not publication_run or re.fullmatch(r"[1-9][0-9]*", publication_run),
-            "Invalid publication run ID")
-    require(not verify_only or publication_run, "Missing publication run ID")
+def discover(token="", *, publication_run=""):
+    """Read either the exact owner incident or the legacy manual fallback."""
     current = api("branches/main", token)["commit"]["sha"]
     require(re.fullmatch(r"[a-f0-9]{40}", current), "Invalid main identity")
-    result = set()
-    matched = False
     if publication_run:
-        check_publishers_idle(token)
+        run, _ = recheck_incident(token, publication_run, current)
+        workflow = run["path"].split("@")[0].removeprefix(".github/workflows/")
+        job_name, *steps = WORKFLOWS[workflow]
+        result = publication_missing(run, job_name, steps, token)
+        require(result and len(result) <= MAX_PAIRS, "Missing or excessive publication evidence")
+        require(api("branches/main", token)["commit"]["sha"] == current, "Main changed during discovery")
+        print(f"Inspected exact publication run {run['id']}")
+        return result
+    result = set()
     for workflow, (job_name, *steps) in WORKFLOWS.items():
         path = f".github/workflows/{workflow}"
-        # A newer queued or running dispatch supersedes a failed one as well.
-        status_filter = "" if publication_run else "&status=completed"
-        runs = api(f"actions/workflows/{workflow}/runs?branch=main{status_filter}&per_page=5", token)["workflow_runs"]
+        runs = api(f"actions/workflows/{workflow}/runs?branch=main&status=completed&per_page=5", token)["workflow_runs"]
         eligible = [r for r in runs if r["head_sha"] == current and r["head_branch"] == "main"
                     and r["path"].split("@")[0] == path and r["head_repository"]["full_name"].lower() == CONSUMER.lower()
                     and r["event"] in ("push", "schedule", "workflow_dispatch")]
-        if publication_run:
-            require(not any(r["status"] != "completed" for r in runs),
-                    "Another publication is pending or active")
         if not eligible:
             continue
         run = max(eligible, key=lambda x: x["id"])
-        if publication_run:
-            if str(run["id"]) != publication_run:
-                continue
-            verify_incident(run, publication_run, current)
-            matched = True
-            if verify_only:
-                continue
-            result = publication_missing(run, job_name, steps, token)
-            require(result and len(result) <= MAX_PAIRS, "Missing or excessive publication evidence")
-            print(f"Inspected exact publication run {run['id']}")
-            continue
         if run["conclusion"] != "failure":
             continue
         if job_name == "publish":
@@ -498,10 +507,6 @@ def discover(token="", *, publication_run="", verify_only=False):
                     and run["run_attempt"] == 1, "Unexpected Stable publisher identity")
         result.update(publication_missing(run, job_name, steps, token))
         print(f"Inspected trusted publication run {run['id']}")
-    if publication_run:
-        require(matched, "Publication incident is no longer current")
-        require(api("branches/main", token)["commit"]["sha"] == current,
-                "Main changed during discovery")
     require(len(result) <= MAX_PAIRS, "Too many missing identities")
     return result
 
@@ -556,7 +561,9 @@ def apt_environment(scratch, snapshot, pocket, component, *, distribution="ubunt
         'Dir::Cache::pkgcache "";\nDir::Cache::srcpkgcache "";\n'
         'APT::Update::Error-Mode "any";\nAcquire::Retries "1";\nAcquire::https::Timeout "45";\n'
         f'Acquire::MaxReleaseFileSize "{MAX_METADATA}";\n')
-    env = dict(os.environ, APT_CONFIG=str(config), LC_ALL="C")
+    # Reconciliation can run inside the writer. APT needs no GitHub credentials.
+    env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
+    env.update(APT_CONFIG=str(config), LC_ALL="C")
     subprocess.run(["prlimit", f"--fsize={MAX_INDEX}:{MAX_INDEX}", "--",
                     "apt-get", "update"], env=env, check=True, timeout=180)
     # Debian's suite moves from stable to oldstable; its signed codename stays exact.
@@ -787,15 +794,14 @@ def releases(tag):
     return matches[0] if matches else None
 
 
-def check_incident_budget(uploads):
+def check_incident_budget(uploads, reads_per_check):
     """Reserve public reads before creating or extending a draft. Never wait in a writer."""
     core = json.loads(github_read(PUBLIC_RATE_LIMIT_API, MAX_METADATA))["resources"]["core"]
     remaining, limit, reset = core["remaining"], core["limit"], core["reset"]
     require(all(type(n) is int for n in (remaining, limit, reset))
             and 0 <= remaining <= limit and reset > 0, "Invalid public API budget")
-    # Each full recheck uses ten public calls (main, run, main, five active
-    # statuses and two workflow histories). Reserve both checks plus each upload.
-    needed = 20 + uploads
+    # The first full check has already run. Reserve all uploads and promotion.
+    needed = (uploads + 1) * reads_per_check
     if needed > limit:
         raise ValueError("Too many incident assets for a single public API window; use owner review")
     if remaining < needed:
@@ -804,19 +810,17 @@ def check_incident_budget(uploads):
                          "with fresh discovery and incident verification")
 
 
-def release_assets(tag, out, expected, origins, *, existing, distribution="ubuntu", recheck=None, recheck_upload=None):
+def release_assets(tag, out, expected, origins, *, existing, distribution="ubuntu", recheck=None):
     """Use the returned release ID, including for drafts without a Git tag."""
     direct_tag_pattern(distribution)
     label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
     body = (f"Exact source files authenticated against signed {label} indexes and .dsc hashes.\n"
             + "\n".join(origins) + "\nThird-party licenses remain applicable.")
-    resumed = existing is not None
-    if recheck_upload is not None and (not resumed or existing["draft"]):
-        uploaded = {asset["name"] for asset in existing["assets"]} if resumed else set()
-        check_incident_budget(len(expected.keys() - uploaded))
+    if recheck is not None and (existing is None or existing["draft"]):
+        uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
+        reads = recheck()
+        check_incident_budget(len(expected.keys() - uploaded), reads)
     if existing is None:
-        if recheck is not None:
-            recheck()
         existing = json.loads(command(
             "gh", "api", "--method", "POST", f"repos/{REPO}/releases",
             "-f", f"tag_name={tag}", "-f", f"target_commitish={os.environ['GITHUB_SHA']}",
@@ -839,17 +843,12 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
 
     for name, asset in assets.items():
         check_asset(name, asset)
-    if resumed and existing["draft"] and recheck is not None and recheck_upload is not None:
-        # A resumed draft must pass the same checks as a newly created one.
-        recheck()
     for name in expected:
         local = out / name
         require(SAFE_FILE.fullmatch(name), "Unsafe asset name")
         if name not in assets:
             require(existing["draft"], "Public release incomplete; manual review required")
-            if recheck_upload is not None:
-                recheck_upload()
-            elif recheck is not None:
+            if recheck is not None:
                 recheck()
             assets[name] = json.loads(command(
                 "gh", "api", "--method", "POST",
@@ -1049,7 +1048,6 @@ def publish(out, *, distribution="ubuntu"):
             "Source batch exceeds publication size limit")
     incident = os.environ.get("PUBLICATION_RUN", "")
     recheck = None
-    recheck_upload = None
     if incident:
         require(distribution == "ubuntu", "Only Ubuntu recovery accepts a publication incident")
         # Only the trusted read-only discovery job reads the original job log.
@@ -1061,13 +1059,11 @@ def publish(out, *, distribution="ubuntu"):
                 and not discovery_catalog_pairs(requested),
                 "The exact incident no longer requests the prepared sources")
         def recheck():
-            recheck_incident("", incident, current)
+            _, reads = recheck_incident("", incident, current)
+            return reads
 
-        def recheck_upload():
-            # Only stage private draft files between the full checks.
-            verify_incident(api(f"actions/runs/{incident}"), incident, current)
         require(re.fullmatch(r"[1-9][0-9]*", incident), "Invalid publication run ID")
-        recheck_upload()
+        recheck()
     catalog = json.loads(Path("catalog.json").read_text())
     if any(entry["release_tag"] == tag for entry in catalog["sets"]):
         raise ValueError("Catalog changed since prepare; run again")
@@ -1119,7 +1115,7 @@ def publish(out, *, distribution="ubuntu"):
         for name, (_, digest, release) in sorted(files.items()):
             directions.append(f"- [{name}]({RELEASES}/{release}/sha256-{digest})")
     release_assets(tag, out, expected, plan["origins"] + directions,
-                   existing=existing, distribution=distribution, recheck=recheck, recheck_upload=recheck_upload)
+                   existing=existing, distribution=distribution, recheck=recheck)
     # Verify each distinct public asset once, including reused originals.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

@@ -35,6 +35,17 @@ class PublicationDelta(unittest.TestCase):
         self.assertEqual((state, delta), ("review-only", self.changes[1:]))
         self.assertEqual(len(fingerprint), 64)
         self.assertEqual(self.check(), self.check())
+        images = (self.images[0], "sha256:" + "f" * 64)
+        changed = self.check(request=dict(self.request, images=images),
+                             evidence=dict(self.evidence, images=images))
+        self.assertNotEqual(changed[1][0], fingerprint)
+
+    def test_reject_mappings_in_both_matching_inputs(self):
+        for change in (dict(images=dict.fromkeys(self.images, "invalid")),
+                       dict(sources=tuple(dict.fromkeys(item, "invalid") for item in self.changes)),
+                       dict(sources=(("bash", 1),)), dict(images=(self.images[0], 1))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(request={**self.request, **change}, evidence={**self.evidence, **change})
 
     def test_stable_requires_exact_accepted_edge(self):
         workflow, path = preview.WORKFLOWS["stable"]

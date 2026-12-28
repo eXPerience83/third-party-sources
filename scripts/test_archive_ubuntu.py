@@ -263,6 +263,8 @@ class ArchiveTests(unittest.TestCase):
             a.log_pairs(log.replace("209/210", "208/210"))
         with self.assertRaisesRegex(ValueError, "Conflicting"):
             a.log_pairs(log + log.replace("7.0.0-48.48", "7.0.0-49.49"))
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            a.log_pairs(log + log.replace("209/210", "208/209"))
         with self.assertRaisesRegex(ValueError, "extra missing"):
             a.log_pairs(log + "0.922 Unmatched source: extra\t1.0\n")
 
@@ -286,9 +288,13 @@ class ArchiveTests(unittest.TestCase):
     def test_native_apt_isolated_and_requires_trusted_indexes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch.object(a.subprocess, "run") as run, patch.object(
+            with patch.dict(os.environ, {"GH_TOKEN": "synthetic", "GITHUB_TOKEN": "synthetic"}), \
+                    patch.object(a.subprocess, "run") as run, patch.object(
                     a.subprocess, "check_output", return_value="resolute-updates resolute main yes\n"):
                 env = a.apt_environment(root, "", "resolute-updates", "main")
+                self.assertNotIn("GH_TOKEN", env)
+                self.assertNotIn("GITHUB_TOKEN", env)
+                self.assertEqual(run.call_args.kwargs["env"], env)
                 self.assertEqual(env["APT_CONFIG"], str(root / "apt.conf"))
                 self.assertIn("signed-by=" + a.KEYRING, (root / "sources.list").read_text())
                 self.assertNotIn("check-valid-until=no", (root / "sources.list").read_text())
@@ -548,24 +554,26 @@ class ArchiveTests(unittest.TestCase):
             logs.assert_called_once_with(456, 9, "synthetic")
 
     def test_reject_active_publication_outside_recent_page(self):
-        empty = dict(total_count=0, workflow_runs=[])
-        for workflow_id, path in ((318911668, "publish-edge-amd64.yml"), (436266769, "release-stable-amd64.yml")):
-            run = {"id": 1, "workflow_id": workflow_id, "path": ".github/workflows/" + path,
-                   "head_sha": "b" * 40, "run_attempt": 2}
-            with self.subTest(path=path), patch.object(a, "api", side_effect=[
-                    empty, dict(total_count=1, workflow_runs=[run])]) as api:
+        for workflow, workflow_id in a.PUBLISHERS.items():
+            older = dict(id=1, workflow_id=workflow_id, path=".github/workflows/" + workflow,
+                         head_branch="main", status="in_progress", run_attempt=2)
+            recent = [dict(older, id=i, status="completed") for i in range(2, 102)]
+            empty = dict(total_count=0, workflow_runs=[])
+            first = dict(total_count=101, workflow_runs=recent)
+            final = dict(total_count=101, workflow_runs=[older])
+            pages = [first, final] if workflow_id == 318911668 else [empty, first, final]
+            with self.subTest(workflow=workflow), patch.object(a, "api", side_effect=pages) as api:
                 with self.assertRaisesRegex(ValueError, "pending or active"):
                     a.check_publishers_idle("")
-                self.assertIn("status=in_progress", api.call_args.args[0])
-        with patch.object(a, "api", return_value=dict(total_count=101, workflow_runs=[])):
-            with self.assertRaisesRegex(ValueError, "Incomplete"):
-                a.check_publishers_idle("")
-        with patch.object(a, "api", return_value=empty) as api:
-            a.check_publishers_idle("")
-            self.assertEqual(api.call_count, 5)
+                self.assertIn("page=2", api.call_args.args[0])
+                self.assertNotIn("status=", api.call_args.args[0])
+            for bad in (dict(total_count=102, workflow_runs=[older]), dict(total_count=101, workflow_runs=[]),
+                        dict(total_count=101, workflow_runs=recent[:1])):
+                with patch.object(a, "api", side_effect=[*pages[:-1], bad]):
+                    with self.assertRaisesRegex(ValueError, "Incomplete|Inconsistent"):
+                        a.check_publishers_idle("")
 
-    @patch.object(a, "check_publishers_idle")
-    def test_discovery_only_reads_the_selected_current_owner_incident(self, idle):
+    def test_discovery_only_reads_the_selected_current_owner_incident(self):
         source = "a" * 40
         remote = {"id": 1309214441, "full_name": a.CONSUMER}
         actor = {"id": 16572400}
@@ -577,50 +585,37 @@ class ArchiveTests(unittest.TestCase):
         stable = dict(edge, id=12, workflow_id=436266769, path=".github/workflows/release-stable-amd64.yml")
         main = {"commit": {"sha": source}}
         pair = {("glibc", "2.43-2ubuntu2.8")}
+        histories = [dict(total_count=1, workflow_runs=[run]) for run in (edge, stable)]
         for selected in (edge, stable):
             with self.subTest(selected=selected["id"]), patch.object(a, "api", side_effect=[
-                    main, {"workflow_runs": [edge]}, {"workflow_runs": [stable]}, main]), \
+                    main, main, *histories, main, main]) as api, \
                     patch.object(a, "publication_missing", return_value=pair) as missing:
                 self.assertEqual(a.discover("synthetic", publication_run=str(selected["id"])), pair)
-                self.assertTrue(all("status=completed" not in request.args[0]
-                                    for request in a.api.call_args_list))
-                self.assertEqual(missing.call_count, 1)
+                self.assertTrue(all("status=" not in request.args[0] for request in api.call_args_list))
+                missing.assert_called_once()
                 self.assertEqual(missing.call_args.args[0], selected)
         for change in (dict(workflow_id=1), dict(run_attempt=2), dict(run_attempt=True), dict(actor={"id": 9}),
                        dict(triggering_actor={"id": 9}), dict(event="push"), dict(conclusion="success"),
                        dict(created_at="2000-01-01T00:00:00Z")):
             with self.subTest(change=change), patch.object(a, "api", side_effect=[
-                    main, {"workflow_runs": [{**edge, **change}]}]), \
+                    main, main, dict(total_count=1, workflow_runs=[{**edge, **change}]), histories[1]]), \
                     patch.object(a, "publication_missing") as missing:
                 with self.assertRaises(ValueError):
                     a.discover("synthetic", publication_run="11")
                 missing.assert_not_called()
-        with patch.object(a, "api", side_effect=[main, {"workflow_runs": [edge, dict(edge, id=13)]},
-                                                {"workflow_runs": [stable]}]), \
-                patch.object(a, "publication_missing") as missing:
-            with self.assertRaisesRegex(ValueError, "no longer current"):
-                a.discover("synthetic", publication_run="11")
-            missing.assert_not_called()
-        for state in ("queued", "in_progress"):
-            with self.subTest(state=state), patch.object(a, "api", side_effect=[
-                    main, {"workflow_runs": [edge]}, {"workflow_runs": [dict(stable, status=state, head_sha="b" * 40)]}]), \
-                    patch.object(a, "publication_missing", return_value=pair):
-                with self.assertRaisesRegex(ValueError, "pending or active"):
-                    a.discover("synthetic", publication_run="11")
-        with patch.object(a, "api", side_effect=[main, {"workflow_runs": [edge]}, {"workflow_runs": []},
-                                                {"commit": {"sha": "b" * 40}}]), \
-                patch.object(a, "publication_missing", return_value=pair):
-            with self.assertRaisesRegex(ValueError, "Main changed"):
-                a.discover("synthetic", publication_run="11")
-
-        for newer in (dict(edge, id=13), dict(stable, id=14, status="queued")):
+        for newer in (dict(edge, id=13), dict(edge, id=14, status="queued", head_sha="b" * 40)):
             with self.subTest(newer=newer), patch.object(a, "api", side_effect=[
-                    main, edge, main, {"workflow_runs": [edge, newer]}, {"workflow_runs": [stable, newer]}]):
+                    main, dict(total_count=2, workflow_runs=[edge, newer]), histories[1]]):
                 with self.assertRaisesRegex(ValueError, "no longer current|pending or active"):
                     a.recheck_incident("synthetic", "11", source)
+        with patch.object(a, "api", side_effect=[main, *histories, {"commit": {"sha": "b" * 40}}]):
+            with self.assertRaisesRegex(ValueError, "Main changed"):
+                a.recheck_incident("synthetic", "11", source)
+        with patch.object(a, "api", side_effect=[main, *histories, main]):
+            self.assertEqual(a.recheck_incident("synthetic", "11", source), (edge, 4))
 
     def test_incident_budget_checked_before_any_new_or_resumed_draft_write(self):
-        expected = {f"asset-{i}": (1, "a" * 64) for i in range(41)}
+        expected = {f"asset-{i}": (1, "a" * 64) for i in range(8)}
         draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
         core = {"remaining": 60, "limit": 60, "reset": 1798465960}
         with patch.object(a, "github_read") as read, patch.object(a, "command") as command:
@@ -628,15 +623,15 @@ class ArchiveTests(unittest.TestCase):
             for existing in (None, draft):
                 with self.assertRaisesRegex(ValueError, "Too many incident assets"):
                     a.release_assets("ubuntu-test", Path("."), expected, [], existing=existing,
-                                     recheck=MagicMock(), recheck_upload=MagicMock())
-            core["remaining"] = 20
+                                     recheck=MagicMock(return_value=7))
+            core["remaining"] = 13
             read.return_value = json.dumps({"resources": {"core": core}}).encode()
             with self.assertRaisesRegex(ValueError, "retry after .*fresh discovery"):
                 a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
-                                 existing=draft, recheck=MagicMock(), recheck_upload=MagicMock())
+                                 existing=draft, recheck=MagicMock(return_value=7))
             command.assert_not_called()
             read.assert_called_with(a.PUBLIC_RATE_LIMIT_API, a.MAX_METADATA)
-            a.check_incident_budget(0)
+            a.check_incident_budget(0, 7)
         with self.assertRaisesRegex(ValueError, "Unexpected GitHub API endpoint"):
             a.github_read(a.PUBLIC_RATE_LIMIT_API, a.MAX_METADATA, "synthetic")
 
@@ -649,24 +644,16 @@ class ArchiveTests(unittest.TestCase):
             receipt = dict(name=asset.name, state="uploaded", size=asset.stat().st_size,
                            digest="sha256:" + a.sha(asset))
             draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
-            for checks, writes in (([ValueError("Stale")], 0), ([None, ValueError("Stale")], 1)):
+            for writes in (0, 1, 2):
+                checks = [7] * writes + [ValueError("Stale")]
                 with patch.object(a, "command", return_value=json.dumps(receipt)) as command, \
-                        patch.object(a, "recheck_incident", side_effect=checks) as recheck:
+                        patch.object(a, "recheck_incident", side_effect=checks) as recheck, \
+                        patch.object(a, "check_incident_budget") as budget:
                     with self.assertRaisesRegex(ValueError, "Stale"):
                         a.release_assets("ubuntu-test", root, expected, [], existing=draft, recheck=recheck)
-                    self.assertEqual(command.call_count, writes)
-            with patch.object(a, "command", return_value=json.dumps(receipt)) as command, \
-                    patch.object(a, "recheck_incident", side_effect=[None, ValueError("Stale")]) as recheck, \
-                    patch.object(a, "verify_incident") as stage, \
-                    patch.object(a, "check_incident_budget") as budget:
-                with self.assertRaisesRegex(ValueError, "Stale"):
-                    a.release_assets("ubuntu-test", root, expected, [], existing=draft,
-                                     recheck=recheck, recheck_upload=stage)
-                stage.assert_called_once_with()
-                budget.assert_called_once_with(1)
-                self.assertEqual(command.call_count, 1)
-                self.assertIn("POST", command.call_args.args)
-                self.assertEqual(recheck.call_count, 2)
+                    self.assertEqual(command.call_count, max(0, writes - 1))
+                    if writes:
+                        budget.assert_called_once_with(1, 7)
 
     def test_job_log_uses_shared_client_and_falls_back_only_for_missing_step(self):
         with patch.object(a, "github_read", side_effect=[self.api_error(404), b"job log"]) as read:
@@ -1007,15 +994,13 @@ class ArchiveTests(unittest.TestCase):
                     with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
                             "GITHUB_REF": "refs/heads/main", "PUBLICATION_RUN": "11",
                             "DISCOVERY_REVISION": "a" * 40, "DISCOVERED": json.dumps([wanted])}), \
-                            patch.object(a, "api", return_value={}) as api, \
-                            patch.object(a, "verify_incident", side_effect=ValueError("Stale")) as check, \
+                            patch.object(a, "recheck_incident", side_effect=ValueError("Stale")) as check, \
                             patch.object(a, "publication_missing") as logs, \
                             patch.object(a, "discovery_catalog_pairs", return_value=set()) as covered, \
                             patch.object(a, "releases") as lookup:
                         with self.assertRaisesRegex(ValueError, "Stale"):
                             a.publish(out)
-                        api.assert_called_once_with("actions/runs/11")
-                        check.assert_called_once_with({}, "11", "a" * 40)
+                        check.assert_called_once_with("", "11", "a" * 40)
                         covered.return_value = {wanted}
                         with self.assertRaisesRegex(ValueError, "no longer requests"):
                             a.publish(out)
