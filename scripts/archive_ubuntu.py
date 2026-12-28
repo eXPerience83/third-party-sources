@@ -412,10 +412,15 @@ def discover(token="", *, publication_run=""):
     result = set()
     for workflow, (job_name, *steps) in WORKFLOWS.items():
         path = f".github/workflows/{workflow}"
-        runs = api(f"actions/workflows/{workflow}/runs?branch=main&status=completed&per_page=5", token)["workflow_runs"]
+        # A newer queued or running dispatch supersedes a failed one as well.
+        status_filter = "" if publication_run else "&status=completed"
+        runs = api(f"actions/workflows/{workflow}/runs?branch=main{status_filter}&per_page=5", token)["workflow_runs"]
         eligible = [r for r in runs if r["head_sha"] == current and r["head_branch"] == "main"
                     and r["path"].split("@")[0] == path and r["head_repository"]["full_name"].lower() == CONSUMER.lower()
                     and r["event"] in ("push", "schedule", "workflow_dispatch")]
+        if publication_run:
+            require(not any(r["status"] != "completed" for r in eligible),
+                    "Another publication is pending or active")
         if not eligible:
             continue
         run = max(eligible, key=lambda x: x["id"])
@@ -433,10 +438,8 @@ def discover(token="", *, publication_run=""):
             require(0 <= age.total_seconds() <= 86400, "Expired publication incident")
             result = publication_missing(run, job_name, steps, token)
             require(result and len(result) <= MAX_PAIRS, "Missing or excessive publication evidence")
-            require(api("branches/main", token)["commit"]["sha"] == current,
-                    "Main changed during discovery")
             print(f"Inspected exact publication run {run['id']}")
-            return result
+            continue
         if run["conclusion"] != "failure":
             continue
         if job_name == "publish":
@@ -444,7 +447,10 @@ def discover(token="", *, publication_run=""):
                     and run["run_attempt"] == 1, "Unexpected Stable publisher identity")
         result.update(publication_missing(run, job_name, steps, token))
         print(f"Inspected trusted publication run {run['id']}")
-    require(not publication_run, "Publication incident is no longer current")
+    if publication_run:
+        require(result, "Publication incident is no longer current")
+        require(api("branches/main", token)["commit"]["sha"] == current,
+                "Main changed during discovery")
     require(len(result) <= MAX_PAIRS, "Too many missing identities")
     return result
 
@@ -922,6 +928,12 @@ def publish(out, *, distribution="ubuntu"):
             and plan["manifest"] == f"manifests/{tag}.tsv", "Invalid prepared release identity")
     require(sum(size for files in records.values() for size, _, _ in files.values()) <= MAX_ARCHIVE,
             "Source batch exceeds publication size limit")
+    incident = os.environ.get("PUBLICATION_RUN", "")
+    if incident:
+        require(distribution == "ubuntu", "Only Ubuntu recovery accepts a publication incident")
+        requested = discover(os.environ.get("GH_TOKEN", ""), publication_run=incident)
+        require(requested - discovery_catalog_pairs(requested) == records.keys(),
+                "The exact incident no longer requests the prepared sources")
     catalog = json.loads(Path("catalog.json").read_text())
     if any(entry["release_tag"] == tag for entry in catalog["sets"]):
         raise ValueError("Catalog changed since prepare; run again")

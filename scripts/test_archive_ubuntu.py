@@ -557,10 +557,9 @@ class ArchiveTests(unittest.TestCase):
             with self.subTest(selected=selected["id"]), patch.object(a, "api", side_effect=[
                     main, {"workflow_runs": [edge]}, {"workflow_runs": [stable]}, main]), \
                     patch.object(a, "publication_missing", return_value=pair) as missing:
-                # The Edge path returns before requesting the Stable listing.
-                if selected is edge:
-                    a.api.side_effect = [main, {"workflow_runs": [edge]}, main]
                 self.assertEqual(a.discover("synthetic", publication_run=str(selected["id"])), pair)
+                self.assertTrue(all("status=completed" not in request.args[0]
+                                    for request in a.api.call_args_list))
                 self.assertEqual(missing.call_count, 1)
                 self.assertEqual(missing.call_args.args[0], selected)
         for change in (dict(workflow_id=1), dict(run_attempt=2), dict(actor={"id": 9}),
@@ -578,7 +577,13 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no longer current"):
                 a.discover("synthetic", publication_run="11")
             missing.assert_not_called()
-        with patch.object(a, "api", side_effect=[main, {"workflow_runs": [edge]},
+        for state in ("queued", "in_progress"):
+            with self.subTest(state=state), patch.object(a, "api", side_effect=[
+                    main, {"workflow_runs": [edge]}, {"workflow_runs": [dict(stable, status=state)]}]), \
+                    patch.object(a, "publication_missing", return_value=pair):
+                with self.assertRaisesRegex(ValueError, "pending or active"):
+                    a.discover("synthetic", publication_run="11")
+        with patch.object(a, "api", side_effect=[main, {"workflow_runs": [edge]}, {"workflow_runs": []},
                                                 {"commit": {"sha": "b" * 40}}]), \
                 patch.object(a, "publication_missing", return_value=pair):
             with self.assertRaisesRegex(ValueError, "Main changed"):
@@ -853,6 +858,16 @@ class ArchiveTests(unittest.TestCase):
             cwd = Path.cwd()
             try:
                 os.chdir(root)
+                if distribution == "ubuntu":
+                    with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
+                            "GITHUB_REF": "refs/heads/main", "PUBLICATION_RUN": "11"}), \
+                            patch.object(a, "discover", return_value={wanted}) as discover, \
+                            patch.object(a, "discovery_catalog_pairs", return_value={wanted}), \
+                            patch.object(a, "releases") as lookup:
+                        with self.assertRaisesRegex(ValueError, "no longer requests"):
+                            a.publish(out)
+                        discover.assert_called_once_with(ANY, publication_run="11")
+                        lookup.assert_not_called()
                 if distribution == "debian":
                     for event, actor in (("schedule", "16572400"), ("workflow_dispatch", "99")):
                         with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
@@ -1212,6 +1227,8 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID", archive)
         self.assertIn("inputs.distribution == 'ubuntu'", archive)
         self.assertIn("inputs.debian_pairs_json == ''", archive)
+        self.assertIn("PUBLICATION_RUN: ${{ inputs.publication_run }}",
+                      source.split("name: Publish verified sources", 1)[1])
 
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",
