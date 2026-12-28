@@ -1454,6 +1454,8 @@ class ArchiveTests(unittest.TestCase):
             self.assertNotIn("push", gate)
         self.assertIn("!inputs.dry_run", archive)
         self.assertIn('prepare --dry-run --package "$PACKAGE"', source.split("id: discovery", 1)[0])
+        self.assertIn('if [[ -z "$PACKAGE" && -z "$VERSION" && -z "$RECONCILE_PUBLIC" ]]; then\n'
+                      '                test -z "$SNAPSHOT"', source.split("id: discovery", 1)[0])
         self.assertIn('--output "$RUNNER_TEMP/ubuntu-source-set"', source.split("id: discovery", 1)[0])
         writer = source.split("name: Publish verified sources", 1)[1]
         self.assertIn("DISCOVERY_REVISION: ${{ needs.test.outputs.revision }}", writer)

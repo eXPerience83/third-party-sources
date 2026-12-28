@@ -119,6 +119,9 @@ jobs:
               esac
               test -z "$MANUAL_PAIRS"
               test -z "$DEBIAN_APPROVAL"
+              if [[ -z "$PACKAGE" && -z "$VERSION" && -z "$RECONCILE_PUBLIC" ]]; then
+                test -z "$SNAPSHOT"
+              fi
               if [[ "$DRY_RUN" == true && ( -n "$PACKAGE" || -n "$VERSION" ) ]]; then
                 test "$GITHUB_ACTOR_ID" = 16572400
                 python3 scripts/archive_ubuntu.py prepare --dry-run --package "$PACKAGE" \
