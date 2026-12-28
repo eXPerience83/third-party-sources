@@ -1,11 +1,25 @@
 """Recover a single Ubuntu identity from verified direct release assets."""
 import argparse
+import ctypes
 import json
+import os
 from pathlib import Path
 import tempfile
 
 from archive_ubuntu import (RELEASES, direct_records, download, local_manifest, pair,
                             parse_file_manifest, published_entries, require, verify_dsc)
+
+
+def install_verified_directory(source, output):
+    """Commit a complete tree on Linux without replacing a concurrent claimant."""
+    at_fdcwd = -100
+    rename_noreplace = 1
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(output), rename_noreplace):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), output)
 
 
 def retrieve(wanted, output):
@@ -27,8 +41,7 @@ def retrieve(wanted, output):
             download(f"{RELEASES}/{release}/sha256-{digest}", dest / name, size, digest)
         dsc = next(name for name in files if name.endswith(".dsc"))
         verify_dsc(wanted, {name: data[:2] for name, data in files.items()}, dest / dsc)
-        require(not output.exists() and not output.is_symlink(), "Output directory appeared")
-        dest.rename(output)
+        install_verified_directory(dest, output)
 
 
 if __name__ == "__main__":

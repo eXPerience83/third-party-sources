@@ -52,6 +52,18 @@ class DirectUbuntuTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.recover()
 
+    def test_destination_created_at_commit_is_preserved(self):
+        rename = reader.install_verified_directory
+
+        def claim_destination(source, target):
+            self.output.mkdir()
+            return rename(source, target)
+
+        with patch.object(reader, "install_verified_directory", claim_destination):
+            with self.assertRaises(FileExistsError):
+                self.recover()
+        self.assertEqual(list(self.output.iterdir()), [])
+
     def test_missing_corrupt_or_duplicate(self):
         missing = next(iter(self.files))
         self.files[missing] = b"tampered"
