@@ -619,6 +619,27 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "no longer current|pending or active"):
                     a.recheck_incident("synthetic", "11", source)
 
+    def test_incident_budget_checked_before_any_new_or_resumed_draft_write(self):
+        expected = {f"asset-{i}": (1, "a" * 64) for i in range(41)}
+        draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
+        core = {"remaining": 60, "limit": 60, "reset": 1798465960}
+        with patch.object(a, "github_read") as read, patch.object(a, "command") as command:
+            read.return_value = json.dumps({"resources": {"core": core}}).encode()
+            for existing in (None, draft):
+                with self.assertRaisesRegex(ValueError, "Too many incident assets"):
+                    a.release_assets("ubuntu-test", Path("."), expected, [], existing=existing,
+                                     recheck=MagicMock(), recheck_upload=MagicMock())
+            core["remaining"] = 20
+            read.return_value = json.dumps({"resources": {"core": core}}).encode()
+            with self.assertRaisesRegex(ValueError, "retry after .*fresh discovery"):
+                a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
+                                 existing=draft, recheck=MagicMock(), recheck_upload=MagicMock())
+            command.assert_not_called()
+            read.assert_called_with(a.PUBLIC_RATE_LIMIT_API, a.MAX_METADATA)
+            a.check_incident_budget(0)
+        with self.assertRaisesRegex(ValueError, "Unexpected GitHub API endpoint"):
+            a.github_read(a.PUBLIC_RATE_LIMIT_API, a.MAX_METADATA, "synthetic")
+
     def test_interrupted_draft_rechecks_before_upload_and_before_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -636,11 +657,13 @@ class ArchiveTests(unittest.TestCase):
                     self.assertEqual(command.call_count, writes)
             with patch.object(a, "command", return_value=json.dumps(receipt)) as command, \
                     patch.object(a, "recheck_incident", side_effect=[None, ValueError("Stale")]) as recheck, \
-                    patch.object(a, "verify_incident") as stage:
+                    patch.object(a, "verify_incident") as stage, \
+                    patch.object(a, "check_incident_budget") as budget:
                 with self.assertRaisesRegex(ValueError, "Stale"):
                     a.release_assets("ubuntu-test", root, expected, [], existing=draft,
                                      recheck=recheck, recheck_upload=stage)
                 stage.assert_called_once_with()
+                budget.assert_called_once_with(1)
                 self.assertEqual(command.call_count, 1)
                 self.assertIn("POST", command.call_args.args)
                 self.assertEqual(recheck.call_count, 2)

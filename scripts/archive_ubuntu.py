@@ -20,6 +20,7 @@ CONSUMER = "eXPerience83/remote-dev-containers"
 RELEASES = f"https://github.com/{REPO}/releases/download"
 API = f"https://api.github.com/repos/{CONSUMER}"
 CATALOG_HEAD_API = f"https://api.github.com/repos/{REPO}/branches/main"
+PUBLIC_RATE_LIMIT_API = "https://api.github.com/rate_limit"
 KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 MAX_ARCHIVE = 1800 * 1024 * 1024
 MAX_INDEX = 64 * 1024 * 1024
@@ -98,7 +99,8 @@ def github_read(url, limit, token=""):
     access. Only fall back to public access on explicit access denial/404;
     never treat a failed metadata request as absence of missing sources.
     """
-    require(url.startswith(API + "/") or url == CATALOG_HEAD_API, "Unexpected GitHub API endpoint")
+    require(url.startswith(API + "/") or url == CATALOG_HEAD_API
+            or (url == PUBLIC_RATE_LIMIT_API and not token), "Unexpected GitHub API endpoint")
     headers = {"User-Agent": "third-party-source-archive", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28"}
     if token:
@@ -785,6 +787,23 @@ def releases(tag):
     return matches[0] if matches else None
 
 
+def check_incident_budget(uploads):
+    """Reserve public reads before creating or extending a draft. Never wait in a writer."""
+    core = json.loads(github_read(PUBLIC_RATE_LIMIT_API, MAX_METADATA))["resources"]["core"]
+    remaining, limit, reset = core["remaining"], core["limit"], core["reset"]
+    require(all(type(n) is int for n in (remaining, limit, reset))
+            and 0 <= remaining <= limit and reset > 0, "Invalid public API budget")
+    # Each full recheck uses ten public calls (main, run, main, five active
+    # statuses and two workflow histories). Reserve both checks plus each upload.
+    needed = 20 + uploads
+    if needed > limit:
+        raise ValueError("Too many incident assets for a single public API window; use owner review")
+    if remaining < needed:
+        retry = datetime.fromtimestamp(reset, timezone.utc).isoformat()
+        raise ValueError(f"Insufficient public API budget before draft writes; retry after {retry} "
+                         "with fresh discovery and incident verification")
+
+
 def release_assets(tag, out, expected, origins, *, existing, distribution="ubuntu", recheck=None, recheck_upload=None):
     """Use the returned release ID, including for drafts without a Git tag."""
     direct_tag_pattern(distribution)
@@ -792,6 +811,9 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
     body = (f"Exact source files authenticated against signed {label} indexes and .dsc hashes.\n"
             + "\n".join(origins) + "\nThird-party licenses remain applicable.")
     resumed = existing is not None
+    if recheck_upload is not None and (not resumed or existing["draft"]):
+        uploaded = {asset["name"] for asset in existing["assets"]} if resumed else set()
+        check_incident_budget(len(expected.keys() - uploaded))
     if existing is None:
         if recheck is not None:
             recheck()

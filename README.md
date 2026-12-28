@@ -105,6 +105,8 @@ The read-only job passes the verified missing pairs and revision to the writer. 
 
 The writer checks both channels, the original attempt and main before starting or resuming a draft and making it public. Each private draft upload also rechecks the exact run and attempt. A resumed draft must match the signed files and identities, retaining its original verified locators. Once public, the writer completes verification and appends the catalog using a non-forced push. A later Remote run cannot strand that already public set.
 
+Before creating or extending an incident draft, the writer checks the anonymous API budget for both full checks and every remaining upload. If the budget is temporarily too low, repeat discovery after the reported UTC reset. A batch that exceeds the whole window requires owner review. If the quota changes after staging begins, keep the draft and revalidate the original incident before resuming.
+
 If the catalog push failed, the owner can dispatch on main with only `reconcile_public` set to the original `ubuntu-files-<id>@<source-files.tsv SHA-256>` and an official `snapshot` if needed. The workflow verifies the signed source index, the public release, all hashes and descriptor closure before appending the missing entry. This path cannot upload files, publish a draft or reuse an expired incident. If another set already covers any of those identities, use the existing owner procedure for the remaining missing identities. Never append overlapping manifests.
 
 ### Event-driven recovery contract (Remote Dev integrated)
