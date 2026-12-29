@@ -31,6 +31,36 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue(all(c.args[1] == "synthetic" for c in api.call_args_list))
             return result, failure.call_count, catalog.call_count
 
+    def test_exact_run_is_rechecked_against_the_current_catalog_and_main(self):
+        main = {"commit": {"sha": SHA}}
+        for available in (set(), {PAIR}):
+            with patch.object(r.archive, "api", side_effect=[main]), \
+                    patch.object(r.archive, "discover", return_value={PAIR}) as inspect, \
+                    patch.object(r.archive, "recheck_incident") as verify, \
+                    patch.object(r, "current_catalog", return_value={}), \
+                    patch.object(r.archive, "catalog_pairs", return_value=available):
+                result = r.candidate("synthetic", NOW, publication_run="123")
+                self.assertEqual(result, (123, SHA, 1, bool(available)))
+                inspect.assert_called_once_with("synthetic", publication_run="123")
+                verify.assert_called_once_with("synthetic", "123", SHA)
+        with patch.object(r.archive, "api", side_effect=[main, {"commit": {"sha": "b" * 40}}]), \
+                patch.object(r.archive, "discover", return_value={PAIR}), \
+                patch.object(r, "current_catalog", return_value={}), \
+                patch.object(r.archive, "catalog_pairs", return_value={PAIR}):
+            with self.assertRaisesRegex(ValueError, "Main changed"):
+                r.candidate("synthetic", NOW, publication_run="123")
+        with patch.object(r.archive, "api", side_effect=[main, main]), \
+                patch.object(r.archive, "check_publishers_idle", return_value=(
+                    {r.WORKFLOW: run(run_attempt=2, workflow_id=318911668, repository={"id": 1309214441},
+                                     head_repository={"id": 1309214441, "full_name": r.archive.CONSUMER},
+                                     actor={"id": 16572400}, triggering_actor={"id": 16572400},
+                                     event="workflow_dispatch")}, 2)), \
+                patch.object(r.archive, "discover", return_value={PAIR}), \
+                patch.object(r, "current_catalog", return_value={}), \
+                patch.object(r.archive, "catalog_pairs", return_value={PAIR}):
+            with self.assertRaisesRegex(ValueError, "Untrusted publication incident"):
+                r.candidate("synthetic", NOW, publication_run="123")
+
     def test_ready_only_when_all_sources_verified(self):
         self.assertEqual(self.decision([run()]), ((123, SHA, 1, True), 1, 1))
         self.assertEqual(self.decision([run()], available=set()), ((123, SHA, 1, False), 1, 1))
@@ -63,6 +93,16 @@ class RecoveryTests(unittest.TestCase):
                      patch.object(r, "candidate", return_value=decision):
                     r.main()
                 self.assertEqual(output.read_text(), expected)
+
+    def test_exact_ready_incident_never_exposes_legacy_edge_retry_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": r.archive.CONSUMER,
+                                         "GITHUB_REF": "refs/heads/main", "PUBLICATION_RUN": "123",
+                                         "GITHUB_OUTPUT": str(output)}), \
+                    patch.object(r, "candidate", return_value=(123, SHA, 1, True)):
+                r.main()
+            self.assertEqual(output.read_text(), f"ready_run_id=123\nsource={SHA}\nattempt=1\n")
 
     def test_wrong_ref_rejects_before_decision(self):
         with patch.dict(os.environ, {"GITHUB_REPOSITORY": r.archive.CONSUMER,

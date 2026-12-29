@@ -29,10 +29,15 @@ def trusted_run(run, source):
             and run["event"] in ("push", "schedule", "workflow_dispatch"))
 
 
-def candidate(token, now=None):
+def candidate(token, now=None, *, publication_run=""):
     now = now or datetime.now(timezone.utc)
     source = archive.api("branches/main", token)["commit"]["sha"]
     archive.require(re.fullmatch(r"[a-f0-9]{40}", source), "Invalid main identity")
+    if publication_run:
+        missing = archive.discover(token, publication_run=publication_run)
+        ready = missing <= archive.catalog_pairs(current_catalog(token))
+        archive.recheck_incident(token, publication_run, source)
+        return int(publication_run), source, 1, ready
     runs = archive.api(f"actions/workflows/{WORKFLOW}/runs?branch=main&per_page=5", token)["workflow_runs"]
     eligible = [r for r in runs if trusted_run(r, source)]
     if not eligible:
@@ -64,16 +69,22 @@ def candidate(token, now=None):
 def main():
     archive.require(os.environ.get("GITHUB_REPOSITORY", "").lower() == archive.CONSUMER.lower()
                     and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong recovery repository/ref")
-    result = candidate(os.environ.get("DISCOVERY_TOKEN", ""))
+    token = os.environ.get("DISCOVERY_TOKEN", "")
+    publication_run = os.environ.get("PUBLICATION_RUN", "")
+    result = candidate(token, publication_run=publication_run) if publication_run else candidate(token)
     if result is None:
         print("No eligible Edge retry.")
         return
     run_id, source, attempt, ready = result
-    key = "run_id" if ready else "archive_run_id"
+    # Exact incidents end with owner handoff for both channels. Only legacy
+    # Edge inspection can expose the retry-oriented output.
+    key = "archive_run_id"
     if ready:
-        print(f"Verified sources available; eligible Edge run {run_id}, attempt {attempt}, source {source}")
+        key = "ready_run_id" if publication_run else "run_id"
+    if ready:
+        print(f"Verified sources available; publication run {run_id}, attempt {attempt}, source {source}")
     else:
-        print(f"Archive required for Edge run {run_id}, attempt {attempt}, source {source}")
+        print(f"Archive required for publication run {run_id}, attempt {attempt}, source {source}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         stream.write(f"{key}={run_id}\nsource={source}\nattempt={attempt}\n")
 
