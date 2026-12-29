@@ -15,6 +15,44 @@ def digest(data):
 
 
 class MigrationTests(unittest.TestCase):
+    def test_pinned_directory_layout_only_accepts_declared_ancestors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tag = m.DIRECTORY_TAG
+            archive = f"ubuntu-sources-{tag[7:]}.tar"
+            pairs = b"demo\t1.0-1\n"
+            folder = "packages/demo/1.0-1"
+            files = {f"{folder}/demo.orig.tar.gz": b"data", f"{folder}/demo.dsc": (
+                f"Source: demo\nVersion: 1.0-1\nChecksums-Sha256:\n"
+                f" {digest(b'data')} 4 demo.orig.tar.gz\n").encode()}
+            entry = {"release_tag": tag, "archive": archive, "distribution": "ubuntu",
+                     "scope": "installed-source-pairs", "state": "published",
+                     "public_download_verified_on": "2026-12-06", "manifest_sha256": digest(pairs)}
+            (root / "source-pairs.tsv").write_bytes(pairs)
+            (root / "SOURCE-SHA256SUMS").write_text("".join(
+                f"{digest(data)}  {name}\n" for name, data in files.items()))
+
+            def estimate(extra=None):
+                with tarfile.open(root / archive, "w") as tar:
+                    for name in ("packages", "packages/demo", folder, extra):
+                        if name:
+                            info = tarfile.TarInfo(name)
+                            info.type = tarfile.DIRTYPE
+                            tar.addfile(info)
+                    for name, data in files.items():
+                        info = tarfile.TarInfo(name)
+                        info.size = len(data)
+                        tar.addfile(info, io.BytesIO(data))
+                (root / "SHA256SUMS").write_text("".join(
+                    f"{m.sha(root / name)}  {name}\n"
+                    for name in (archive, "source-pairs.tsv", "SOURCE-SHA256SUMS")))
+                return m.estimate(entry, root, m.sha(root / "SHA256SUMS"), {})
+
+            self.assertEqual(estimate()["native_files"], 2)
+            for name in ("packages", "packages/../outside", "packages/unknown", "/absolute"):
+                with self.assertRaisesRegex(ValueError, "Unexpected legacy directory"):
+                    estimate(name)
+
     def test_original_operator_layout_requires_pinned_tar_and_exact_members(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -31,9 +69,9 @@ class MigrationTests(unittest.TestCase):
                      "scope": "installed-source-pairs", "state": "published",
                      "public_download_verified_on": "2026-12-05", "manifest_sha256": digest(identities)}
 
-            def fixture(items):
+            def fixture(items, *, embedded=None):
                 with tarfile.open(root / archive_name, "w", format=tarfile.PAX_FORMAT) as archive:
-                    for name, data in items.items():
+                    for name, data in {**items, **(embedded or {})}.items():
                         info = tarfile.TarInfo(name)
                         info.size = len(data)
                         info.pax_headers = {"mtime": "1760000000.1"}
@@ -48,6 +86,14 @@ class MigrationTests(unittest.TestCase):
             plan = m.estimate(entry, root, pin, {})
             self.assertEqual(plan["source_identities"], 1)
             self.assertEqual(plan["native_files"], 2)
+            metadata = {"source-pairs.tsv": identities,
+                        "SOURCE-SHA256SUMS": (root / "SOURCE-SHA256SUMS").read_bytes()}
+            pin = fixture(files, embedded=metadata)
+            self.assertEqual(m.estimate(entry, root, pin, {})["native_files"], 2)
+            bad = fixture(files, embedded={**metadata, "source-pairs.tsv": b"x" * len(identities)})
+            with self.assertRaisesRegex(ValueError, "Embedded legacy metadata mismatch"):
+                m.estimate(entry, root, bad, {})
+            pin = fixture(files, embedded=metadata)
             before = {p.name: m.sha(p) for p in root.iterdir()}
             def apt(scratch, *args):
                 (scratch / "sources.list").write_text("signed test index")
