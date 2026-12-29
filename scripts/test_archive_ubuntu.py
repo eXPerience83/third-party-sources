@@ -259,6 +259,14 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(a.log_pairs(log), {("linux", "7.0.0-48.48")})
         self.assertEqual(a.log_pairs("0.922 Unmatched source: linux\t7.0.0-48.48"), set())
         self.assertEqual(a.log_pairs(log.replace("unmatched", "unknown")), set())
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            a.log_pairs(log.replace("209/210", "208/210"))
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            a.log_pairs(log + log.replace("7.0.0-48.48", "7.0.0-49.49"))
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            a.log_pairs(log + log.replace("209/210", "208/209"))
+        with self.assertRaisesRegex(ValueError, "extra missing"):
+            a.log_pairs(log + "0.922 Unmatched source: extra\t1.0\n")
 
     def test_manifest(self):
         self.assertEqual(a.parse_pairs(b"linux\t7.0.0-48.48\n"), {("linux", "7.0.0-48.48")})
@@ -280,9 +288,13 @@ class ArchiveTests(unittest.TestCase):
     def test_native_apt_isolated_and_requires_trusted_indexes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch.object(a.subprocess, "run") as run, patch.object(
+            with patch.dict(os.environ, {"GH_TOKEN": "synthetic", "GITHUB_TOKEN": "synthetic"}), \
+                    patch.object(a.subprocess, "run") as run, patch.object(
                     a.subprocess, "check_output", return_value="resolute-updates resolute main yes\n"):
                 env = a.apt_environment(root, "", "resolute-updates", "main")
+                self.assertNotIn("GH_TOKEN", env)
+                self.assertNotIn("GITHUB_TOKEN", env)
+                self.assertEqual(run.call_args.kwargs["env"], env)
                 self.assertEqual(env["APT_CONFIG"], str(root / "apt.conf"))
                 self.assertIn("signed-by=" + a.KEYRING, (root / "sources.list").read_text())
                 self.assertNotIn("check-valid-until=no", (root / "sources.list").read_text())
@@ -541,6 +553,138 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(all(c.args[1] == "synthetic" for c in api.call_args_list))
             logs.assert_called_once_with(456, 9, "synthetic")
 
+    def test_reject_active_publication_outside_recent_page(self):
+        for workflow, workflow_id in a.PUBLISHERS.items():
+            older = dict(id=1, workflow_id=workflow_id, path=".github/workflows/" + workflow,
+                         head_branch="main", status="in_progress", run_attempt=2)
+            recent = [dict(older, id=i, status="completed") for i in range(2, 102)]
+            empty = dict(total_count=0, workflow_runs=[])
+            first = dict(total_count=101, workflow_runs=recent)
+            final = dict(total_count=101, workflow_runs=[older])
+            pages = [first, final] if workflow_id == 318911668 else [empty, first, final]
+            with self.subTest(workflow=workflow), patch.object(a, "api", side_effect=pages) as api:
+                with self.assertRaisesRegex(ValueError, "pending or active"):
+                    a.check_publishers_idle("")
+                self.assertIn("page=2", api.call_args.args[0])
+                self.assertNotIn("status=", api.call_args.args[0])
+            for bad in (dict(total_count=102, workflow_runs=[older]), dict(total_count=101, workflow_runs=[]),
+                        dict(total_count=101, workflow_runs=recent[:1])):
+                with patch.object(a, "api", side_effect=[*pages[:-1], bad]):
+                    with self.assertRaisesRegex(ValueError, "Incomplete|Inconsistent"):
+                        a.check_publishers_idle("")
+
+    def test_discovery_only_reads_the_selected_current_owner_incident(self):
+        source = "a" * 40
+        remote = {"id": 1309214441, "full_name": a.CONSUMER}
+        actor = {"id": 16572400}
+        edge = dict(id=11, run_attempt=1, head_sha=source, head_branch="main",
+                    path=".github/workflows/publish-edge-amd64.yml", workflow_id=318911668,
+                    repository=remote, head_repository=remote, event="workflow_dispatch",
+                    actor=actor, triggering_actor=actor, status="completed", conclusion="failure",
+                    created_at=a.datetime.now(a.timezone.utc).isoformat())
+        stable = dict(edge, id=12, workflow_id=436266769, path=".github/workflows/release-stable-amd64.yml")
+        main = {"commit": {"sha": source}}
+        pair = {("glibc", "2.43-2ubuntu2.8")}
+        histories = [dict(total_count=1, workflow_runs=[run]) for run in (edge, stable)]
+        for selected in (edge, stable):
+            with self.subTest(selected=selected["id"]), patch.object(a, "api", side_effect=[
+                    main, main, *histories, main, main]) as api, \
+                    patch.object(a, "publication_missing", return_value=pair) as missing:
+                self.assertEqual(a.discover("synthetic", publication_run=str(selected["id"])), pair)
+                self.assertTrue(all("status=" not in request.args[0] for request in api.call_args_list))
+                missing.assert_called_once()
+                self.assertEqual(missing.call_args.args[0], selected)
+        for change in (dict(workflow_id=1), dict(run_attempt=2), dict(run_attempt=True), dict(actor={"id": 9}),
+                       dict(triggering_actor={"id": 9}), dict(event="push"), dict(conclusion="success"),
+                       dict(created_at="2000-01-01T00:00:00Z")):
+            with self.subTest(change=change), patch.object(a, "api", side_effect=[
+                    main, main, dict(total_count=1, workflow_runs=[{**edge, **change}]), histories[1]]), \
+                    patch.object(a, "publication_missing") as missing:
+                with self.assertRaises(ValueError):
+                    a.discover("synthetic", publication_run="11")
+                missing.assert_not_called()
+        for newer in (dict(edge, id=13), dict(edge, id=14, status="queued", head_sha="b" * 40)):
+            with self.subTest(newer=newer), patch.object(a, "api", side_effect=[
+                    main, dict(total_count=2, workflow_runs=[edge, newer]), histories[1]]):
+                with self.assertRaisesRegex(ValueError, "no longer current|pending or active"):
+                    a.recheck_incident("synthetic", "11", source)
+        with patch.object(a, "api", side_effect=[main, *histories, {"commit": {"sha": "b" * 40}}]):
+            with self.assertRaisesRegex(ValueError, "Main changed"):
+                a.recheck_incident("synthetic", "11", source)
+        with patch.object(a, "api", side_effect=[main, *histories, main]):
+            self.assertEqual(a.recheck_incident("synthetic", "11", source), (edge, 4))
+
+        def replies():
+            yield main
+            yield from histories
+            edge["created_at"] = "2020-01-01T00:00:00Z"
+            yield main
+
+        with patch.object(a, "api", side_effect=replies()):
+            with self.assertRaisesRegex(ValueError, "Expired publication incident"):
+                a.recheck_incident("synthetic", "11", source)
+
+    def test_incident_budget_checked_before_any_new_or_resumed_draft_write(self):
+        expected = {f"asset-{i}": (1, "a" * 64) for i in range(8)}
+        draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
+        core = {"remaining": 60, "limit": 60, "reset": 1798465960}
+        with patch.object(a, "github_read") as read, patch.object(a, "command") as command:
+            read.return_value = json.dumps({"resources": {"core": core}}).encode()
+            for existing in (None, draft):
+                with self.assertRaisesRegex(ValueError, "Too many incident assets"):
+                    a.release_assets("ubuntu-test", Path("."), expected, [], existing=existing,
+                                     recheck=MagicMock(return_value=7))
+            core["remaining"] = 13
+            read.return_value = json.dumps({"resources": {"core": core}}).encode()
+            with self.assertRaisesRegex(ValueError, "retry after .*fresh discovery"):
+                a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
+                                 existing=draft, recheck=MagicMock(return_value=7))
+            command.assert_not_called()
+            read.assert_called_with(a.PUBLIC_RATE_LIMIT_API, a.MAX_METADATA)
+            a.check_incident_budget(0, 7)
+        with self.assertRaisesRegex(ValueError, "Unexpected GitHub API endpoint"):
+            a.github_read(a.PUBLIC_RATE_LIMIT_API, a.MAX_METADATA, "synthetic")
+
+    def test_incident_expiring_during_budget_read_cannot_create_a_draft(self):
+        with (patch.object(a, "command") as command,
+              patch.object(a, "check_incident_budget") as budget):
+            check = MagicMock(side_effect=[7, ValueError("Expired")])
+            with self.assertRaisesRegex(ValueError, "Expired"):
+                a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
+                                 existing=None, recheck=check)
+            budget.assert_called_once_with(2, 7)
+            command.assert_not_called()
+
+    def test_growing_history_reprices_remaining_checks_before_writing(self):
+        draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
+        with (patch.object(a, "command") as command, patch.object(a, "check_incident_budget") as budget):
+            check = MagicMock(side_effect=[7, 8, 9])
+            with self.assertRaisesRegex(ValueError, "history grew"):
+                a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
+                                 existing=draft, recheck=check)
+            self.assertEqual(budget.call_args_list, [call(1, 7), call(1, 8)])
+            command.assert_not_called()
+
+    def test_interrupted_draft_rechecks_before_upload_and_before_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            asset = root / "source-files.tsv"
+            asset.write_bytes(b"manifest")
+            expected = {asset.name: (asset.stat().st_size, a.sha(asset))}
+            receipt = dict(name=asset.name, state="uploaded", size=asset.stat().st_size,
+                           digest="sha256:" + a.sha(asset))
+            draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
+            for writes in (0, 1, 2):
+                checks = [7] * writes + [ValueError("Stale")]
+                with patch.object(a, "command", return_value=json.dumps(receipt)) as command, \
+                        patch.object(a, "recheck_incident", side_effect=checks) as recheck, \
+                        patch.object(a, "check_incident_budget") as budget:
+                    with self.assertRaisesRegex(ValueError, "Stale"):
+                        a.release_assets("ubuntu-test", root, expected, [], existing=draft, recheck=recheck)
+                    self.assertEqual(command.call_count, max(0, writes - 1))
+                    if writes:
+                        budget.assert_called_once_with(1, 7)
+
     def test_job_log_uses_shared_client_and_falls_back_only_for_missing_step(self):
         with patch.object(a, "github_read", side_effect=[self.api_error(404), b"job log"]) as read:
             self.assertEqual(a.job_log(456, 9, "synthetic"), "job log")
@@ -771,6 +915,72 @@ class ArchiveTests(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+    def test_reconcile_only_appends_a_verified_public_ubuntu_batch(self):
+        wanted = ("demo", "1")
+        tag = a.source_set_tag({wanted})
+        original = b"original"
+        digest = hashlib.sha256(original).hexdigest()
+        descriptor = (f"Source: demo\nVersion: 1\nChecksums-Sha256:\n"
+                      f" {digest} {len(original)} demo_1.tar.gz\n").encode()
+        files = {"demo_1.tar.gz": original, "demo_1.dsc": descriptor}
+        index = {name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in files.items()}
+        raw = "".join(f"demo\t1\t{name}\t{size}\t{sha}\t{tag}\n"
+                      for name, (size, sha) in index.items()).encode()
+        reference = f"{tag}@{hashlib.sha256(raw).hexdigest()}"
+        payloads = {f"sha256-{index[name][1]}": data for name, data in files.items()}
+        payloads["source-files.tsv"] = raw
+        assets = [dict(name=name, state="uploaded", size=len(data),
+                       digest="sha256:" + hashlib.sha256(data).hexdigest()) for name, data in payloads.items()]
+        public = dict(id=42, tag_name=tag, draft=False, assets=assets)
+        env = dict(GITHUB_REPOSITORY=a.REPO, GITHUB_REF="refs/heads/main", GITHUB_ACTOR_ID="16572400",
+                   GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="1", RECONCILE_PUBLIC=reference)
+
+        def signed(scratch, *args):
+            (scratch / "sources.list").write_text("deb-src https://archive.ubuntu.com/ubuntu resolute main\n")
+            return {}
+
+        def fetch(url, dest, size, sha):
+            data = payloads[url.rsplit("/", 1)[1]]
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (size, sha))
+            if dest is not None:
+                dest.write_bytes(data)
+
+        cases = [
+            ({"GITHUB_ACTOR_ID": "9"}, public, index, "Only the owner"),
+            ({"GITHUB_RUN_ATTEMPT": "2"}, public, index, "Only the owner"),
+            ({"PUBLICATION_RUN": "11"}, public, index, "Only the owner"),
+            ({"RECONCILE_PUBLIC": tag + "@" + "0" * 64}, public, index, "Public manifest differs"),
+            ({}, public, {}, "signed Ubuntu index"),
+            ({}, None, index, "exact public"),
+            ({}, dict(public, draft=True), index, "exact public"),
+            ({}, dict(public, assets=assets[:-1]), index, "Public release incomplete"),
+            ({}, public, index, None),
+        ]
+        cwd = Path.cwd()
+        for overrides, existing, signed_index, error in cases:
+            with self.subTest(error=error, overrides=overrides), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "manifests").mkdir()
+                (root / "catalog.json").write_text('{"schema_version":1,"sets":[]}')
+                try:
+                    os.chdir(root)
+                    with patch.dict(os.environ, {**env, **overrides}), patch.object(a, "read", return_value=raw), \
+                         patch.object(a, "apt_environment", side_effect=signed), \
+                         patch.object(a, "source_files", return_value=signed_index), \
+                         patch.object(a, "releases", return_value=existing), \
+                         patch.object(a, "download", side_effect=fetch), patch.object(a, "command") as command:
+                        if error:
+                            with self.assertRaisesRegex(ValueError, error):
+                                a.publish(root / "out")
+                            command.assert_not_called()
+                        else:
+                            a.publish(root / "out")
+                            self.assertEqual((root / "manifests" / f"{tag}.tsv").read_bytes(), raw)
+                            self.assertNotIn("--method", str(command.call_args_list))
+                            self.assertEqual(command.call_args.args[:2], ("git", "push"))
+                finally:
+                    os.chdir(cwd)
+
     @patch.object(a, "releases", return_value=None)
     @patch.object(a, "verify_debian_approval")
     def test_publish_requires_exact_anonymous_files_and_dsc_closure(self, _approval, _lookup):
@@ -810,6 +1020,22 @@ class ArchiveTests(unittest.TestCase):
             cwd = Path.cwd()
             try:
                 os.chdir(root)
+                if distribution == "ubuntu":
+                    with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
+                            "GITHUB_REF": "refs/heads/main", "PUBLICATION_RUN": "11",
+                            "DISCOVERY_REVISION": "a" * 40, "DISCOVERED": json.dumps([wanted])}), \
+                            patch.object(a, "recheck_incident", side_effect=ValueError("Stale")) as check, \
+                            patch.object(a, "publication_missing") as logs, \
+                            patch.object(a, "discovery_catalog_pairs", return_value=set()) as covered, \
+                            patch.object(a, "releases") as lookup:
+                        with self.assertRaisesRegex(ValueError, "Stale"):
+                            a.publish(out)
+                        check.assert_called_once_with("", "11", "a" * 40)
+                        covered.return_value = {wanted}
+                        with self.assertRaisesRegex(ValueError, "no longer requests"):
+                            a.publish(out)
+                        logs.assert_not_called()
+                        lookup.assert_not_called()
                 if distribution == "debian":
                     for event, actor in (("schedule", "16572400"), ("workflow_dispatch", "99")):
                         with patch.dict(os.environ, {"GITHUB_REPOSITORY": a.REPO,
@@ -993,6 +1219,68 @@ class ArchiveTests(unittest.TestCase):
                 reject([])
                 self.assertEqual(list(read.side_effect), [])
 
+    def test_owner_reconciliation_rejects_an_uncataloged_donor_before_staging(self):
+        tag = a.source_set_tag({("demo", "1")})
+        donor = a.source_set_tag({("demo", "2")})
+        raw = (f"demo\t1\tdemo.dsc\t10\t{'b' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t20\t{'a' * 64}\t{donor}\n").encode()
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(a, "read", return_value=raw),
+              patch.object(a, "discovery_catalog_pairs", return_value=set()),
+              patch.object(a, "apt_environment") as apt,
+              patch.object(Path, "read_text", return_value='{"schema_version":1,"sets":[]}')):
+            with self.assertRaisesRegex(ValueError, "Unknown published source locator"):
+                a.reconcile_public_ubuntu(Path(tmp) / "new", f"{tag}@{hashlib.sha256(raw).hexdigest()}")
+            apt.assert_not_called()
+
+    def test_existing_public_ubuntu_release_requires_exact_owner_reconciliation(self):
+        tag = a.source_set_tag({("demo", "1")})
+        raw = (f"demo\t1\tdemo.dsc\t10\t{'b' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t20\t{'a' * 64}\t{tag}\n").encode()
+        plan = dict(distribution="ubuntu", scope="installed-source-files", release_tag=tag,
+                    manifest=f"manifests/{tag}.tsv", manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                    state="published", origins=[])
+        public = dict(id=123, tag_name=tag, draft=False, assets=[{"name": "source-files.tsv"}])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "plan.json").write_text(json.dumps(plan))
+            (root / "source-files.tsv").write_bytes(raw)
+            with (patch.object(a, "releases", return_value=public), patch.object(a, "command") as command,
+                  patch.object(a, "recover_manifest") as resume, patch.object(a, "release_assets") as release,
+                  patch.object(a, "discovery_catalog_pairs", return_value=set()),
+                  patch.object(a, "recheck_incident", return_value=({}, 7))):
+                for actor, incident in (("367443821", "123"), ("16572400", "")):
+                    env = dict(GITHUB_REPOSITORY=a.REPO, GITHUB_REF="refs/heads/main",
+                               GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="1",
+                               GITHUB_ACTOR_ID=actor, PUBLICATION_RUN=incident,
+                               DISCOVERY_REVISION="a" * 40, DISCOVERED='[["demo","1"]]')
+                    with patch.dict(os.environ, env, clear=True), self.assertRaisesRegex(
+                            ValueError, "requires owner reconciliation"):
+                        a.publish(root)
+                command.assert_not_called()
+                resume.assert_not_called()
+                release.assert_not_called()
+
+    def test_ubuntu_draft_reuses_original_verified_locators(self):
+        wanted = ("demo", "1")
+        tag = a.source_set_tag({wanted})
+        other = a.source_set_tag({("demo", "2")})
+        digest = "a" * 64
+        raw = (f"demo\t1\tdemo.dsc\t10\t{'b' * 64}\t{tag}\n"
+               f"demo\t1\tdemo.tar.gz\t20\t{digest}\t{tag}\n").encode()
+        prepared = a.parse_file_manifest(raw.replace(tag.encode(), other.encode()))
+        asset = dict(id=19, name="source-files.tsv", size=len(raw), state="uploaded",
+                     digest="sha256:" + hashlib.sha256(raw).hexdigest())
+        draft = dict(id=123, tag_name=tag, draft=True, assets=[asset])
+        catalog = {"schema_version": 1, "sets": []}
+        with patch.object(a, "command", return_value=raw.decode()) as read:
+            previous, records = a.recover_manifest(tag, prepared, catalog, draft, distribution="ubuntu")
+            self.assertEqual(previous, raw)
+            self.assertEqual(records[wanted]["demo.tar.gz"], (20, digest, tag))
+            self.assertNotIn("--method", read.call_args.args)
+            prepared[wanted]["demo.tar.gz"] = (20, "d" * 64, other)
+            with self.assertRaisesRegex(ValueError, "Published source file differs"):
+                a.recover_manifest(tag, prepared, catalog, draft, distribution="ubuntu")
+
     @patch.object(a, "verify_debian_approval")
     def test_resume_debian_after_reuse_map_changes(self, approval):
         class Response(io.BytesIO):
@@ -1151,6 +1439,43 @@ class ArchiveTests(unittest.TestCase):
                         a.retrieve_debian(("demo", "1"), root / "invalid")
             finally:
                 os.chdir(cwd)
+
+    def test_only_manual_dispatch_can_discover_or_archive(self):
+        source = (Path(__file__).resolve().parents[1] / ".github/workflows/archive-ubuntu.yml").read_text()
+        self.assertNotIn("13,43", source)
+        self.assertIn('cron: "17 3 * * 1"', source)
+        self.assertIn("audit-catalog", source)
+        self.assertIn("report-storage", source)
+        discovery = source.split("id: discovery", 1)[1].split("  archive:", 1)[0]
+        archive = source.split("\n  archive:\n", 1)[1].split("    runs-on:", 1)[0]
+        for gate in (discovery, archive):
+            self.assertIn("github.event_name == 'workflow_dispatch'", gate)
+            self.assertNotIn("schedule", gate)
+            self.assertNotIn("push", gate)
+        self.assertIn("!inputs.dry_run", archive)
+        self.assertIn('prepare --dry-run --package "$PACKAGE"', source.split("id: discovery", 1)[0])
+        self.assertIn('if [[ -z "$PACKAGE" && -z "$VERSION" && -z "$RECONCILE_PUBLIC" ]]; then\n'
+                      '                test -z "$SNAPSHOT"', source.split("id: discovery", 1)[0])
+        self.assertIn('--output "$RUNNER_TEMP/ubuntu-source-set"', source.split("id: discovery", 1)[0])
+        writer = source.split("name: Publish verified sources", 1)[1]
+        self.assertIn("DISCOVERY_REVISION: ${{ needs.test.outputs.revision }}", writer)
+        self.assertIn("DISCOVERED: ${{ needs.test.outputs.pairs }}", writer)
+        self.assertIn("github.actor_id == '16572400'", archive)
+        self.assertIn("github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID", archive)
+        app = archive.split("github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID", 1)[1]
+        self.assertIn("github.triggering_actor == github.actor && github.run_attempt == 1 && "
+                      "inputs.publication_run != '' && needs.test.outputs.revision != '' &&",
+                      " ".join(app.split()))
+        self.assertIn("github.triggering_actor == github.actor && github.run_attempt == 1", app)
+        self.assertIn("inputs.publication_run != '' && needs.test.outputs.revision != ''", app)
+        self.assertIn("inputs.distribution == 'ubuntu'", archive)
+        self.assertIn("inputs.debian_pairs_json == ''", archive)
+        self.assertIn("inputs.reconcile_public == ''", archive)
+        self.assertIn("inputs.reconcile_public == ''", discovery)
+        self.assertIn('if: inputs.reconcile_public == \'\'',
+                      source.split("name: Prepare missing sources", 1)[1].split("name: Publish", 1)[0])
+        self.assertIn("PUBLICATION_RUN: ${{ inputs.publication_run }}",
+                      source.split("name: Publish verified sources", 1)[1])
 
     def test_noop_does_not_download(self):
         args = a.argparse.Namespace(package="linux", version="7.0.0-48.48", snapshot="", pairs_json="",

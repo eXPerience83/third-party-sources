@@ -20,6 +20,7 @@ CONSUMER = "eXPerience83/remote-dev-containers"
 RELEASES = f"https://github.com/{REPO}/releases/download"
 API = f"https://api.github.com/repos/{CONSUMER}"
 CATALOG_HEAD_API = f"https://api.github.com/repos/{REPO}/branches/main"
+PUBLIC_RATE_LIMIT_API = "https://api.github.com/rate_limit"
 KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 MAX_ARCHIVE = 1800 * 1024 * 1024
 MAX_INDEX = 64 * 1024 * 1024
@@ -35,6 +36,7 @@ POCKETS = ("resolute-updates", "resolute-security", "resolute")
 COMPONENTS = ("main", "universe")
 DEBIAN_POCKETS = ("trixie", "trixie-updates", "trixie-security")
 DEBIAN_KEYRING = "/usr/share/keyrings/debian-archive-keyring.gpg"
+PUBLISHERS = {"publish-edge-amd64.yml": 318911668, "release-stable-amd64.yml": 436266769}
 WORKFLOWS = {
     "publish-edge-amd64.yml": ("publish-edge", "Build untagged edge base candidate",
                                "Build untagged edge Remote Dev candidate"),
@@ -98,7 +100,8 @@ def github_read(url, limit, token=""):
     access. Only fall back to public access on explicit access denial/404;
     never treat a failed metadata request as absence of missing sources.
     """
-    require(url.startswith(API + "/") or url == CATALOG_HEAD_API, "Unexpected GitHub API endpoint")
+    require(url.startswith(API + "/") or url == CATALOG_HEAD_API
+            or (url == PUBLIC_RATE_LIMIT_API and not token), "Unexpected GitHub API endpoint")
     headers = {"User-Agent": "third-party-source-archive", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28"}
     if token:
@@ -367,20 +370,36 @@ def catalog_pairs(catalog=None, *, reusable=None, distribution="ubuntu", request
 
 def log_pairs(log):
     """Only parse the native gate's explicit unmatched diagnostic; never execute log text."""
-    result = set()
-    active = False
+    result = None
+    totals = None
+    block = set()
+    expected = None
     for line in log.splitlines():
         # BuildKit's live progress and its repeated final error rendering.
         m = re.search(r"(?:#\d+ )?\d+\.\d+ (.*)$", line)
         msg = m.group(1) if m else ""
-        if re.fullmatch(r"ERROR: Ubuntu archive identity comparison: unmatched \(\d+/\d+ matched\); public image export blocked", msg):
-            active = True
-        elif active and msg.startswith("Unmatched source: "):
-            result.add(pair(*msg.removeprefix("Unmatched source: ").split("\t")))
-        else:
-            active = False
-    require(len(result) <= MAX_PAIRS, "Too many missing identities; use manual review")
-    return result
+        header = re.fullmatch(r"ERROR: Ubuntu archive identity comparison: unmatched \((\d+)/(\d+) matched\); public image export blocked", msg)
+        if expected is not None:
+            require(msg.startswith("Unmatched source: "), "Incomplete source diagnostic")
+            fields = msg.removeprefix("Unmatched source: ").split("\t")
+            require(len(fields) == 2, "Invalid source diagnostic")
+            identity = pair(*fields)
+            require(identity not in block, "Repeated missing source identity")
+            block.add(identity)
+            if len(block) == expected:
+                require(result is None or result == block, "Conflicting source diagnostics")
+                result, expected = block, None
+        elif header:
+            counts = (int(header[1]), int(header[2]))
+            require(totals is None or totals == counts, "Conflicting source diagnostics")
+            totals = counts
+            expected = counts[1] - counts[0]
+            require(0 < expected <= MAX_PAIRS, "Invalid or excessive missing identities; use manual review")
+            block = set()
+        elif msg.startswith("Unmatched source: ") and result is not None:
+            raise ValueError("Unexpected extra missing source identity")
+    require(expected is None, "Incomplete source diagnostic")
+    return result or set()
 
 
 def publication_missing(run, job_name, steps, token=""):
@@ -399,9 +418,79 @@ def publication_missing(run, job_name, steps, token=""):
     return log_pairs(job_log(job["id"], failed[0]["number"], token))
 
 
-def discover(token=""):
+def verify_incident(run, publication_run, current):
+    """Revalidate the original attempt after any blocking catalog or asset operation."""
+    path = run["path"].split("@")[0]
+    workflow = {".github/workflows/" + name: number for name, number in PUBLISHERS.items()}
+    require(str(run["id"]) == publication_run and run["head_sha"] == current
+            and run["head_branch"] == "main" and run["workflow_id"] == workflow.get(path)
+            and run["repository"]["id"] == run["head_repository"]["id"] == 1309214441
+            and run["head_repository"]["full_name"].lower() == CONSUMER.lower()
+            and run["event"] == "workflow_dispatch"
+            and type(run["run_attempt"]) is int and run["run_attempt"] == 1
+            and run["actor"]["id"] == run["triggering_actor"]["id"] == 16572400
+            and run["status"] == "completed" and run["conclusion"] == "failure",
+            "Untrusted publication incident")
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(run["created_at"])
+    require(0 <= age.total_seconds() <= 86400, "Expired publication incident")
+
+
+def check_publishers_idle(token):
+    """Use complete unfiltered histories, including older reruns on other revisions."""
+    latest = {}
+    pages = 0
+    for workflow, workflow_id in PUBLISHERS.items():
+        seen = set()
+        total = None
+        for page in range(1, 11):
+            data = api(f"actions/workflows/{workflow_id}/runs?per_page=100&page={page}", token)
+            pages += 1
+            runs = data["workflow_runs"]
+            if total is None:
+                total = data["total_count"]
+            require(type(total) is int and 0 <= total < 1000 and data["total_count"] == total
+                    and len(runs) == min(100, total - len(seen)), "Incomplete publisher history")
+            for run in runs:
+                require(type(run["id"]) is int and run["id"] > 0 and run["id"] not in seen
+                        and run["workflow_id"] == workflow_id
+                        and run["path"].split("@")[0] == ".github/workflows/" + workflow,
+                        "Inconsistent publisher history")
+                seen.add(run["id"])
+                require(run["status"] == "completed", "Another publication is pending or active")
+                if run["head_branch"] == "main" and run["id"] > latest.get(workflow, {}).get("id", 0):
+                    latest[workflow] = run
+            if len(seen) == total:
+                break
+    return latest, pages
+
+
+def recheck_incident(token, publication_run, current):
+    """Return the checked publisher and exact cost of this full read-only pass."""
+    require(re.fullmatch(r"[1-9][0-9]*", publication_run), "Invalid publication run ID")
+    require(api("branches/main", token)["commit"]["sha"] == current,
+            "Main changed during archive review")
+    latest, pages = check_publishers_idle(token)
+    matches = [run for run in latest.values() if str(run["id"]) == publication_run]
+    require(len(matches) == 1, "Publication incident is no longer current")
+    verify_incident(matches[0], publication_run, current)
+    require(api("branches/main", token)["commit"]["sha"] == current, "Main changed during discovery")
+    verify_incident(matches[0], publication_run, current)
+    return matches[0], pages + 2
+
+
+def discover(token="", *, publication_run=""):
+    """Read either the exact owner incident or the legacy manual fallback."""
     current = api("branches/main", token)["commit"]["sha"]
     require(re.fullmatch(r"[a-f0-9]{40}", current), "Invalid main identity")
+    if publication_run:
+        run, _ = recheck_incident(token, publication_run, current)
+        workflow = run["path"].split("@")[0].removeprefix(".github/workflows/")
+        job_name, *steps = WORKFLOWS[workflow]
+        result = publication_missing(run, job_name, steps, token)
+        require(result and len(result) <= MAX_PAIRS, "Missing or excessive publication evidence")
+        require(api("branches/main", token)["commit"]["sha"] == current, "Main changed during discovery")
+        print(f"Inspected exact publication run {run['id']}")
+        return result
     result = set()
     for workflow, (job_name, *steps) in WORKFLOWS.items():
         path = f".github/workflows/{workflow}"
@@ -473,7 +562,9 @@ def apt_environment(scratch, snapshot, pocket, component, *, distribution="ubunt
         'Dir::Cache::pkgcache "";\nDir::Cache::srcpkgcache "";\n'
         'APT::Update::Error-Mode "any";\nAcquire::Retries "1";\nAcquire::https::Timeout "45";\n'
         f'Acquire::MaxReleaseFileSize "{MAX_METADATA}";\n')
-    env = dict(os.environ, APT_CONFIG=str(config), LC_ALL="C")
+    # Reconciliation can run inside the writer. APT needs no GitHub credentials.
+    env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
+    env.update(APT_CONFIG=str(config), LC_ALL="C")
     subprocess.run(["prlimit", f"--fsize={MAX_INDEX}:{MAX_INDEX}", "--",
                     "apt-get", "update"], env=env, check=True, timeout=180)
     # Debian's suite moves from stable to oldstable; its signed codename stays exact.
@@ -704,13 +795,46 @@ def releases(tag):
     return matches[0] if matches else None
 
 
-def release_assets(tag, out, expected, origins, *, existing, distribution="ubuntu"):
+def check_incident_budget(uploads, reads_per_check):
+    """Reserve public reads before creating or extending a draft. Never wait in a writer."""
+    core = json.loads(github_read(PUBLIC_RATE_LIMIT_API, MAX_METADATA))["resources"]["core"]
+    remaining, limit, reset = core["remaining"], core["limit"], core["reset"]
+    require(all(type(n) is int for n in (remaining, limit, reset))
+            and 0 <= remaining <= limit and reset > 0, "Invalid public API budget")
+    # Reserve the remaining write checks, including promotion.
+    needed = (uploads + 1) * reads_per_check
+    if needed > limit:
+        raise ValueError("Too many incident assets for a single public API window; use owner review")
+    if remaining < needed:
+        retry = datetime.fromtimestamp(reset, timezone.utc).isoformat()
+        raise ValueError(f"Insufficient public API budget before draft writes; retry after {retry} "
+                         "with fresh discovery and incident verification")
+
+
+def release_assets(tag, out, expected, origins, *, existing, distribution="ubuntu", recheck=None):
     """Use the returned release ID, including for drafts without a Git tag."""
     direct_tag_pattern(distribution)
     label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
     body = (f"Exact source files authenticated against signed {label} indexes and .dsc hashes.\n"
             + "\n".join(origins) + "\nThird-party licenses remain applicable.")
+    if recheck is not None and (existing is None or existing["draft"]):
+        uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
+        remaining = len(expected.keys() - uploaded) + int(existing is None)
+        reads = recheck()
+        check_incident_budget(remaining, reads)
+
+        def verify_write():
+            nonlocal reads, remaining
+            current = recheck()
+            if current > reads:
+                reads = current
+                check_incident_budget(remaining, reads)
+                require(recheck() <= reads, "Publisher history grew during budget review")
+            remaining -= 1
+
     if existing is None:
+        if recheck is not None:
+            verify_write()
         existing = json.loads(command(
             "gh", "api", "--method", "POST", f"repos/{REPO}/releases",
             "-f", f"tag_name={tag}", "-f", f"target_commitish={os.environ['GITHUB_SHA']}",
@@ -738,6 +862,8 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
         require(SAFE_FILE.fullmatch(name), "Unsafe asset name")
         if name not in assets:
             require(existing["draft"], "Public release incomplete; manual review required")
+            if recheck is not None:
+                verify_write()
             assets[name] = json.loads(command(
                 "gh", "api", "--method", "POST",
                 f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?name={name}",
@@ -746,6 +872,8 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
     if existing["draft"]:
         # A retry may have uploaded the manifest before the description was updated.
         refresh = distribution == "debian" and existing.get("body") != body
+        if recheck is not None:
+            verify_write()
         actual = json.loads(command(
             "gh", "api", "--method", "PATCH", f"repos/{REPO}/releases/{release_id}",
             "-F", "draft=false", "-f", "make_latest=false",
@@ -754,7 +882,7 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
                 and actual["draft"] is False, "Release publication not confirmed")
 
 
-def recover_debian_manifest(tag, prepared, catalog, existing):
+def recover_manifest(tag, prepared, catalog, existing, *, distribution):
     """Keep the original locators of an interrupted public release or draft."""
     if existing["draft"]:
         assets = [item for item in existing["assets"] if item["name"] == "source-files.tsv"]
@@ -768,22 +896,30 @@ def recover_debian_manifest(tag, prepared, catalog, existing):
                 "Draft manifest differs")
     else:
         raw = read(f"{RELEASES}/{tag}/source-files.tsv")
-    records = parse_file_manifest(raw, distribution="debian")
+    records = parse_file_manifest(raw, distribution=distribution)
     require(records.keys() == prepared.keys(), "Published source identities differ")
-    known = {entry["release_tag"]: entry for entry in published_entries(catalog, "debian")}
-    reused = {}
     for identity, files in records.items():
         expected = prepared[identity]
         require(files.keys() == expected.keys(), "Published source filenames differ")
         for name, (size, digest, release) in files.items():
             require((size, digest) == expected[name][:2], "Published source file differs")
+    verify_reused_locators(tag, records, catalog, distribution)
+    return raw, records
+
+
+def verify_reused_locators(tag, records, catalog, distribution):
+    """Only depend on a locator already admitted by a verified direct manifest."""
+    known = {entry["release_tag"]: entry for entry in published_entries(catalog, distribution)
+             if entry["scope"] == "installed-source-files"}
+    reused = {}
+    for files in records.values():
+        for size, digest, release in files.values():
             require(release == tag or release in known, "Unknown published source locator")
             if release != tag:
                 if release not in reused:
                     prior = direct_records(known[release])
                     reused[release] = {data for row in prior.values() for data in row.values()}
                 require((size, digest, release) in reused[release], "Unverified published source locator")
-    return raw, records
 
 
 def debian_scope_hash(review, scope, selected):
@@ -874,6 +1010,34 @@ def verify_debian_approval(tag, *, raw=None, catalog=None, origins=None):
                 "Debian approval differs from final manifest")
 
 
+def reconcile_public_ubuntu(out, reference):
+    """Rebuild the plan from an already public release, without authorizing any upload."""
+    tag, _, digest = reference.partition("@")
+    require(re.fullmatch(direct_tag_pattern("ubuntu"), tag) and HASH.fullmatch(digest),
+            "Expected an exact Ubuntu release tag and manifest SHA-256")
+    raw = read(f"{RELEASES}/{tag}/source-files.tsv")
+    require(hashlib.sha256(raw).hexdigest() == digest, "Public manifest differs")
+    records = parse_file_manifest(raw)
+    require(0 < len(records) <= MAX_PAIRS and source_set_tag(records) == tag,
+            "Unexpected Ubuntu release identities")
+    require(not discovery_catalog_pairs(set(records)), "Ubuntu release overlaps the current catalog")
+    verify_reused_locators(tag, records, json.loads(Path("catalog.json").read_text()), "ubuntu")
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        env = apt_environment(scratch, os.environ.get("SNAPSHOT", ""), "", "")
+        for identity, files in records.items():
+            require(source_files(identity, env) == {name: data[:2] for name, data in files.items()},
+                    "Public release differs from the signed Ubuntu index")
+        origins = (scratch / "sources.list").read_text().splitlines()
+    out.mkdir()
+    (out / "source-files.tsv").write_bytes(raw)
+    (out / "plan.json").write_text(json.dumps({
+        "distribution": "ubuntu", "scope": "installed-source-files",
+        "manifest": f"manifests/{tag}.tsv", "manifest_sha256": digest,
+        "release_tag": tag, "state": "published", "origins": origins,
+    }))
+
+
 def publish(out, *, distribution="ubuntu"):
     direct_tag_pattern(distribution)
     require(os.environ.get("GITHUB_REPOSITORY", "").lower() == REPO.lower()
@@ -882,6 +1046,14 @@ def publish(out, *, distribution="ubuntu"):
         require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
                 and os.environ.get("GITHUB_ACTOR_ID") == "16572400",
                 "Debian publication requires explicit owner dispatch")
+    reconcile = os.environ.get("RECONCILE_PUBLIC", "")
+    if reconcile:
+        require(distribution == "ubuntu" and not os.environ.get("PUBLICATION_RUN")
+                and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                and os.environ.get("GITHUB_ACTOR_ID") == "16572400"
+                and os.environ.get("GITHUB_RUN_ATTEMPT") == "1",
+                "Only the owner can reconcile a public Ubuntu release")
+        reconcile_public_ubuntu(out, reconcile)
     plan = json.loads((out / "plan.json").read_text())
     tag = plan["release_tag"]
     manifest = out / "source-files.tsv"
@@ -896,6 +1068,24 @@ def publish(out, *, distribution="ubuntu"):
             and plan["manifest"] == f"manifests/{tag}.tsv", "Invalid prepared release identity")
     require(sum(size for files in records.values() for size, _, _ in files.values()) <= MAX_ARCHIVE,
             "Source batch exceeds publication size limit")
+    incident = os.environ.get("PUBLICATION_RUN", "")
+    recheck = None
+    if incident:
+        require(distribution == "ubuntu", "Only Ubuntu recovery accepts a publication incident")
+        # Only the trusted read-only discovery job reads the original job log.
+        # Its outputs must match the prepared set. Never send the writer's
+        # token to the consumer or assume it can read another repo's logs.
+        current = os.environ.get("DISCOVERY_REVISION", "")
+        requested = parse_discovered(os.environ.get("DISCOVERED", ""))
+        require(re.fullmatch(r"[a-f0-9]{40}", current) and requested == records.keys()
+                and not discovery_catalog_pairs(requested),
+                "The exact incident no longer requests the prepared sources")
+        def recheck():
+            _, reads = recheck_incident("", incident, current)
+            return reads
+
+        require(re.fullmatch(r"[1-9][0-9]*", incident), "Invalid publication run ID")
+        recheck()
     catalog = json.loads(Path("catalog.json").read_text())
     if any(entry["release_tag"] == tag for entry in catalog["sets"]):
         raise ValueError("Catalog changed since prepare; run again")
@@ -904,11 +1094,16 @@ def publish(out, *, distribution="ubuntu"):
         require(existing["tag_name"] == tag and type(existing["draft"]) is bool,
                 "Unexpected release identity")
     uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
-    resume = distribution == "debian" and bool(uploaded)
+    resume = bool(uploaded) and not reconcile
     public = existing is not None and not existing["draft"]
+    if public and distribution == "ubuntu":
+        require(reconcile, "Existing public Ubuntu release requires owner reconciliation with the exact tag and hash")
+    if reconcile:
+        require(public and reconcile == f"{tag}@{plan['manifest_sha256']}",
+                "Reconciliation requires the exact public Ubuntu release")
     if resume:
         prepared = records
-        raw, records = recover_debian_manifest(tag, prepared, catalog, existing)
+        raw, records = recover_manifest(tag, prepared, catalog, existing, distribution=distribution)
         plan["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
     if distribution == "debian":
         verify_debian_approval(tag, raw=raw, catalog=catalog, origins=plan["origins"])
@@ -930,11 +1125,11 @@ def publish(out, *, distribution="ubuntu"):
         if release == tag:
             name = f"sha256-{digest}"
             local = out / name
-            if not (resume and (public or name in uploaded)):
+            if not reconcile and not (resume and (public or name in uploaded)):
                 require(local.is_file() and not local.is_symlink() and local.stat().st_size == size
                         and sha(local) == digest, "Prepared source asset differs")
             expected[name] = (size, digest)
-        elif distribution == "debian" and not public:
+        elif (distribution == "debian" or resume) and not public:
             # Validate an existing public asset before linking it in a new release.
             download(f"{RELEASES}/{release}/sha256-{digest}", None, size, digest)
     directions = ["Download each file for the required exact version, saving it under its native name.",
@@ -944,7 +1139,7 @@ def publish(out, *, distribution="ubuntu"):
         for name, (_, digest, release) in sorted(files.items()):
             directions.append(f"- [{name}]({RELEASES}/{release}/sha256-{digest})")
     release_assets(tag, out, expected, plan["origins"] + directions,
-                   existing=existing, distribution=distribution)
+                   existing=existing, distribution=distribution, recheck=recheck)
     # Verify each distinct public asset once, including reused originals.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -961,6 +1156,9 @@ def publish(out, *, distribution="ubuntu"):
             _, digest, release = files[dsc]
             verify_dsc(wanted, {n: (size, h) for n, (size, h, _) in files.items()},
                        root / f"{release}-{digest}", native_name=dsc)
+    # The release is already public and verified. Complete its catalog entry
+    # even if a newer Remote run starts after the last pre-publication check.
+    # The non-forced push still rejects a changed Sources main.
     plan.pop("origins")
     plan["public_download_verified_on"] = datetime.now(timezone.utc).date().isoformat()
     label = "Ubuntu" if distribution == "ubuntu" else "Debian Trixie"
@@ -1004,12 +1202,19 @@ def main():
     if args.distribution == "debian" and args.mode == "prepare" and not (args.package or args.pairs_json):
         parser.error("Debian preparation requires explicit package/version or batch")
     if args.mode == "probe":
-        found = discover(os.environ.get("DISCOVERY_TOKEN", ""))
+        token = os.environ.get("DISCOVERY_TOKEN", "")
+        incident = os.environ.get("PUBLICATION_RUN", "")
+        current = api("branches/main", token)["commit"]["sha"] if incident else ""
+        found = discover(token, publication_run=incident)
         found = sorted(found - discovery_catalog_pairs(found)) if found else []
+        if incident:
+            recheck_incident(token, incident, current)
         print("Public discovery:", found)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 stream.write("pairs=" + json.dumps(found, separators=(",", ":")) + "\n")
+                if incident:
+                    stream.write("revision=" + current + "\n")
     elif args.mode == "report-storage":
         print(json.dumps(release_storage(), indent=2))
     elif args.mode == "audit-catalog":

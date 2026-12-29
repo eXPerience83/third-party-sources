@@ -45,8 +45,15 @@ on:
         description: "Discover/check only; no source download or write"
         type: boolean
         default: false
+      publication_run:
+        description: "Optional exact Remote Dev owner incident for Ubuntu discovery"
+        type: string
+        default: ""
+      reconcile_public:
+        description: "Owner only: recover a missing catalog entry from ubuntu-files-<id>@<manifest SHA-256>"
+        type: string
+        default: ""
   schedule:
-    - cron: "13,43 * * * *"
     - cron: "17 3 * * 1" # Weekly historical availability; read-only.
 
 permissions: {}
@@ -60,6 +67,7 @@ jobs:
       actions: read
     outputs:
       pairs: ${{ steps.discovery.outputs.pairs }}
+      revision: ${{ steps.discovery.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,8 +93,20 @@ jobs:
           SNAPSHOT: ${{ inputs.snapshot }}
           DEBIAN_APPROVAL: ${{ inputs.debian_approval }}
           DRY_RUN: ${{ inputs.dry_run }}
+          PUBLICATION_RUN: ${{ inputs.publication_run }}
+          RECONCILE_PUBLIC: ${{ inputs.reconcile_public }}
         run: |
           set -euo pipefail
+          if [[ -n "$RECONCILE_PUBLIC" ]]; then
+            [[ "$GITHUB_ACTOR_ID" == 16572400 && "$GITHUB_RUN_ATTEMPT" == 1 &&
+               "$DISTRIBUTION" == ubuntu && "$DRY_RUN" == false && -z "$PUBLICATION_RUN" &&
+               -z "$PACKAGE" && -z "$VERSION" && -z "$POCKET" && -z "$COMPONENT" &&
+               "$RECONCILE_PUBLIC" =~ ^ubuntu-files-[0-9a-f]{12}@[0-9a-f]{64}$ ]]
+          fi
+          if [[ -n "$PUBLICATION_RUN" ]]; then
+            [[ "$DISTRIBUTION" == ubuntu && -z "$PACKAGE" && -z "$VERSION" && -z "$SNAPSHOT" &&
+               -z "$POCKET" && -z "$COMPONENT" && "$PUBLICATION_RUN" =~ ^[1-9][0-9]*$ ]]
+          fi
           case "$DISTRIBUTION" in
             ubuntu)
               case "$POCKET" in
@@ -99,6 +119,15 @@ jobs:
               esac
               test -z "$MANUAL_PAIRS"
               test -z "$DEBIAN_APPROVAL"
+              if [[ -z "$PACKAGE" && -z "$VERSION" && -z "$RECONCILE_PUBLIC" ]]; then
+                test -z "$SNAPSHOT"
+              fi
+              if [[ "$DRY_RUN" == true && ( -n "$PACKAGE" || -n "$VERSION" ) ]]; then
+                test "$GITHUB_ACTOR_ID" = 16572400
+                python3 scripts/archive_ubuntu.py prepare --dry-run --package "$PACKAGE" \
+                  --version "$VERSION" --pocket "$POCKET" --component "$COMPONENT" --snapshot "$SNAPSHOT" \
+                  --output "$RUNNER_TEMP/ubuntu-source-set"
+              fi
               exit 0
               ;;
             debian)
@@ -130,9 +159,10 @@ jobs:
           PYTHON
       - name: Discover missing identities (read-only token)
         id: discovery
-        if: (github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.distribution != 'debian' && inputs.package == '' && inputs.version == '')
+        if: github.event_name == 'workflow_dispatch' && inputs.distribution == 'ubuntu' && inputs.package == '' && inputs.version == '' && inputs.reconcile_public == ''
         env:
           DISCOVERY_TOKEN: ${{ github.token }}
+          PUBLICATION_RUN: ${{ inputs.publication_run }}
         run: python3 scripts/archive_ubuntu.py probe
 
   archive:
@@ -142,18 +172,19 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       needs.test.outputs.pairs != '[]' &&
-      !(github.event_name == 'workflow_dispatch' && inputs.distribution == 'debian' && inputs.dry_run) &&
-      ((github.event_name == 'schedule' && github.event.schedule != '17 3 * * 1') ||
-       github.event_name == 'push' ||
-       (github.event_name == 'workflow_dispatch' &&
-        (github.actor_id == '16572400' ||
+      github.event_name == 'workflow_dispatch' &&
+      !inputs.dry_run &&
+      (github.actor_id == '16572400' ||
          (vars.SOURCE_RECOVERY_APP_ACTOR_ID != '' &&
           github.actor_id == vars.SOURCE_RECOVERY_APP_ACTOR_ID &&
+          github.triggering_actor == github.actor && github.run_attempt == 1 &&
+          inputs.publication_run != '' && needs.test.outputs.revision != '' &&
+          inputs.reconcile_public == '' &&
           inputs.distribution == 'ubuntu' && inputs.debian_pairs_json == '' && inputs.debian_approval == '' &&
           inputs.package == '' && inputs.version == '' &&
           inputs.pocket == '' && inputs.component == '' &&
           inputs.snapshot == '' && inputs.dry_run == false &&
-          needs.test.outputs.pairs != ''))))
+          needs.test.outputs.pairs != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
@@ -170,6 +201,7 @@ jobs:
           set -euo pipefail
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
       - name: Prepare missing sources without a publication token
+        if: inputs.reconcile_public == ''
         env:
           DISTRIBUTION: ${{ inputs.distribution || 'ubuntu' }}
           PACKAGE: ${{ inputs.package }}
@@ -203,12 +235,16 @@ jobs:
       - name: Publish verified sources and append catalog
         env:
           GH_TOKEN: ${{ github.token }}
+          DISCOVERED: ${{ needs.test.outputs.pairs }}
+          DISCOVERY_REVISION: ${{ needs.test.outputs.revision }}
+          RECONCILE_PUBLIC: ${{ inputs.reconcile_public }}
+          PUBLICATION_RUN: ${{ inputs.publication_run }}
           DISTRIBUTION: ${{ inputs.distribution || 'ubuntu' }}
           DEBIAN_APPROVAL: ${{ inputs.debian_approval }}
           POCKET: ${{ inputs.pocket }}
           SNAPSHOT: ${{ inputs.snapshot }}
         run: |
           set -euo pipefail
-          if [[ ! -f "$RUNNER_TEMP/ubuntu-source-set/plan.json" ]]; then exit 0; fi
+          if [[ -z "$RECONCILE_PUBLIC" && ! -f "$RUNNER_TEMP/ubuntu-source-set/plan.json" ]]; then exit 0; fi
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           python3 scripts/archive_ubuntu.py publish --distribution "$DISTRIBUTION" --output "$RUNNER_TEMP/ubuntu-source-set"

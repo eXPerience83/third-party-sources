@@ -1,9 +1,17 @@
 name: Check Edge source recovery
-description: Read-only decision for a trusted failed Edge publication; request archive or retry, never both.
+description: Read-only decision for a trusted failure. An exact owner publication ID supports Edge and Stable.
+inputs:
+  publication_run:
+    description: Exact failed owner dispatch. An empty value retains legacy Edge inspection.
+    required: false
+    default: ""
 outputs:
   run_id:
-    description: Eligible publication run ID, or empty.
+    description: Legacy Edge retry candidate only, or empty.
     value: ${{ steps.check.outputs.run_id }}
+  ready_run_id:
+    description: Exact owner incident with verified sources. Manual handoff only.
+    value: ${{ steps.check.outputs.ready_run_id }}
   archive_run_id:
     description: Trusted publication run needing exact sources, or empty. Not a retry authorization.
     value: ${{ steps.check.outputs.archive_run_id }}
@@ -20,4 +28,5 @@ runs:
       shell: bash
       env:
         DISCOVERY_TOKEN: ${{ github.token }}
+        PUBLICATION_RUN: ${{ inputs.publication_run }}
       run: python3 "$GITHUB_ACTION_PATH/../../../scripts/recover_edge.py"
