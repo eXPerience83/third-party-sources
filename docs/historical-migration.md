@@ -2,6 +2,12 @@
 
 Owner direction (2026-12-08): make future migration possible without delaying product development. The read-only estimator and explicit local staging are implemented; publication and retirement remain separate owner-approved work. Applies initially to existing Ubuntu `installed-source-pairs` sets. Debian/other providers use their own verified provenance.
 
+## Linux 7.0.0-48.48
+
+The [owner's decision in #25](https://github.com/eXPerience83/third-party-sources/issues/25#issuecomment-8177212545) replaces the active `ubuntu-eb3d7eead939` entry with `ubuntu-files-eb3d7eead939`. Retrieve the same three native files from the repository root with `python3 scripts/retrieve_ubuntu.py linux 7.0.0-48.48 ./recovered-linux`. The reader verifies the manifest, file sizes, hashes and descriptor.
+
+The [historical catalog](https://github.com/eXPerience83/third-party-sources/blob/3df2cdbd57eda03018f8d9815e3cabe34590b21d/catalog.json) and the original release's three metadata files remain available. The estimator needs the original catalog and all four assets. After the approved retirement, use the direct reader for this identity. The active catalog must omit the legacy entry because readers check every listed archive for availability. Keep the legacy entry for other sets until their own retirement is approved.
+
 ## Preconditions
 - Inventory every published legacy catalog entry and the exact binary-digest/source mappings and public links that depend on it. Check the original retention obligations; keep the old public entry and all four release assets, including both checksum manifests.
 - Download one legacy set anonymously into a bounded temporary workspace. Confirm the original recorded release digest/size evidence where available, verify `SHA256SUMS`, the catalog-bound `source-pairs.tsv`, and every path in `SOURCE-SHA256SUMS`. Missing/inconsistent evidence stops conversion; do not make a new checksum file stand in for old evidence.

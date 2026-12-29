@@ -25,24 +25,13 @@
     },
     {
       "distribution": "ubuntu",
-      "scope": "installed-source-pairs",
-      "manifest": "manifests/ubuntu-eb3d7eead939.tsv",
-      "manifest_sha256": "eb3d7eead93944d2d343c3ffae79ccd29eb0dff31cdebe2c33462fc88961b169",
-      "release_tag": "ubuntu-eb3d7eead939",
-      "archive": "ubuntu-sources-eb3d7eead939.tar",
-      "state": "published",
-      "public_download_verified_on": "2026-12-07",
-      "verification_scope": "GitHub Actions anonymous SHA-256 verification of four release assets; signed Ubuntu InRelease, Sources index and .dsc component hashes"
-    },
-    {
-      "distribution": "ubuntu",
       "manifest": "manifests/ubuntu-files-eb3d7eead939.tsv",
       "manifest_sha256": "3121b77c55283bf69d790393566d454b52641c438f3875034264e06b392f81d2",
       "release_tag": "ubuntu-files-eb3d7eead939",
       "scope": "installed-source-files",
       "state": "published",
       "public_download_verified_on": "2026-12-29",
-      "verification_scope": "Anonymous SHA-256 verification of the manifest and all three native source files, including the shared original. Signed Ubuntu 26.04 resolute-security snapshot 20261209T120000Z and .dsc checksums. Direct alternative to ubuntu-eb3d7eead939; original entry retained."
+      "verification_scope": "Anonymous SHA-256 verification of the manifest and all three native source files, including the shared original. Signed Ubuntu 26.04 resolute-security snapshot 20261209T120000Z and .dsc checksums. Replaces ubuntu-eb3d7eead939; original evidence retained."
     },
     {
       "distribution": "ubuntu",
