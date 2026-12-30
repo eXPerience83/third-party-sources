@@ -625,7 +625,7 @@ class ArchiveTests(unittest.TestCase):
                 a.recheck_incident("synthetic", "11", source)
 
     def test_incident_budget_checked_before_any_new_or_resumed_draft_write(self):
-        expected = {f"asset-{i}": (1, "a" * 64) for i in range(8)}
+        expected = {f"asset-{i}": (1, "a" * 64) for i in range(16)}
         draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
         core = {"remaining": 60, "limit": 60, "reset": 1798465960}
         with patch.object(a, "github_read") as read, patch.object(a, "command") as command:
@@ -645,24 +645,59 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected GitHub API endpoint"):
             a.github_read(a.PUBLIC_RATE_LIMIT_API, a.MAX_METADATA, "synthetic")
 
+    def test_incident_stages_only_private_uploads_before_one_reset(self):
+        # 313 Edge runs, 8 Stable runs and two main reads, one manifest and eight payloads.
+        names = ["source-files.tsv"] + [f"asset-{i}" for i in range(8)]
+        expected = {name: (1, "a" * 64) for name in names}
+        draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
+        for outcome in ("success", "stale", "exhausted", "changed"):
+            with self.subTest(outcome=outcome):
+                core = dict(remaining=46, limit=60, reset=1200)
+                renewed = dict(remaining=53 if outcome != "exhausted" else 34, limit=60, reset=4800)
+                receipts = [dict(id=i, name=name, state="uploaded", size=1, digest="sha256:" + "a" * 64)
+                            for i, name in enumerate(names, 1)]
+                staged = dict(draft, assets=receipts[:5])
+                if outcome == "changed":
+                    staged["assets"][0] = dict(receipts[0], id=999)
+                checks = [7] * 7 + [ValueError("Stale") if outcome == "stale" else 7] + [7] * 5
+                with patch.dict(os.environ, GITHUB_SHA="a" * 40), \
+                        patch.object(a, "releases", return_value=staged), \
+                        patch.object(a, "github_read") as read, patch.object(a, "command") as command, \
+                        patch.object(a.time, "time", return_value=1000), patch.object(a.time, "sleep") as sleep:
+                    read.side_effect = [json.dumps({"resources": {"core": c}}).encode() for c in (core, renewed)]
+                    command.side_effect = map(json.dumps, [draft, *receipts, dict(draft, draft=False)])
+                    recheck = MagicMock(side_effect=checks)
+                    args = ("ubuntu-test", Path("."), expected, [])
+                    if outcome == "success":
+                        a.release_assets(*args, existing=None, recheck=recheck)
+                        self.assertEqual(recheck.call_count, 13)
+                        self.assertEqual(command.call_count, 11)
+                        self.assertIn("PATCH", command.call_args.args)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Stale|Insufficient public API budget|Draft asset changed"):
+                            a.release_assets(*args, existing=None, recheck=recheck)
+                        self.assertEqual(command.call_count, 6)
+                        self.assertTrue(all("POST" in c.args for c in command.call_args_list))
+                    sleep.assert_called_once_with(202)
+
     def test_incident_expiring_during_budget_read_cannot_create_a_draft(self):
         with (patch.object(a, "command") as command,
-              patch.object(a, "check_incident_budget") as budget):
+              patch.object(a, "check_incident_budget", return_value=None) as budget):
             check = MagicMock(side_effect=[7, ValueError("Expired")])
             with self.assertRaisesRegex(ValueError, "Expired"):
                 a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
                                  existing=None, recheck=check)
-            budget.assert_called_once_with(2, 7)
+            budget.assert_called_once_with(2, 7, allow_split=True)
             command.assert_not_called()
 
     def test_growing_history_reprices_remaining_checks_before_writing(self):
         draft = dict(id=123, tag_name="ubuntu-test", draft=True, assets=[])
-        with (patch.object(a, "command") as command, patch.object(a, "check_incident_budget") as budget):
+        with (patch.object(a, "command") as command, patch.object(a, "check_incident_budget", return_value=None) as budget):
             check = MagicMock(side_effect=[7, 8, 9])
             with self.assertRaisesRegex(ValueError, "history grew"):
                 a.release_assets("ubuntu-test", Path("."), {"source-files.tsv": (1, "a" * 64)}, [],
                                  existing=draft, recheck=check)
-            self.assertEqual(budget.call_args_list, [call(1, 7), call(1, 8)])
+            self.assertEqual(budget.call_args_list, [call(1, 7, allow_split=True), call(1, 8)])
             command.assert_not_called()
 
     def test_interrupted_draft_rechecks_before_upload_and_before_publication(self):
@@ -678,12 +713,12 @@ class ArchiveTests(unittest.TestCase):
                 checks = [7] * writes + [ValueError("Stale")]
                 with patch.object(a, "command", return_value=json.dumps(receipt)) as command, \
                         patch.object(a, "recheck_incident", side_effect=checks) as recheck, \
-                        patch.object(a, "check_incident_budget") as budget:
+                        patch.object(a, "check_incident_budget", return_value=None) as budget:
                     with self.assertRaisesRegex(ValueError, "Stale"):
                         a.release_assets("ubuntu-test", root, expected, [], existing=draft, recheck=recheck)
                     self.assertEqual(command.call_count, max(0, writes - 1))
                     if writes:
-                        budget.assert_called_once_with(1, 7)
+                        budget.assert_called_once_with(1, 7, allow_split=True)
 
     def test_job_log_uses_shared_client_and_falls_back_only_for_missing_step(self):
         with patch.object(a, "github_read", side_effect=[self.api_error(404), b"job log"]) as read:

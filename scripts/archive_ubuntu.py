@@ -795,8 +795,8 @@ def releases(tag):
     return matches[0] if matches else None
 
 
-def check_incident_budget(uploads, reads_per_check):
-    """Reserve public reads before creating or extending a draft. Never wait in a writer."""
+def check_incident_budget(uploads, reads_per_check, *, allow_split=False):
+    """Reserve every check, including promotion. A large draft may span one reset."""
     core = json.loads(github_read(PUBLIC_RATE_LIMIT_API, MAX_METADATA))["resources"]["core"]
     remaining, limit, reset = core["remaining"], core["limit"], core["reset"]
     require(all(type(n) is int for n in (remaining, limit, reset))
@@ -804,6 +804,13 @@ def check_incident_budget(uploads, reads_per_check):
     # Reserve the remaining write checks, including promotion.
     needed = (uploads + 1) * reads_per_check
     if needed > limit:
+        # Only private draft writes may precede the reset. Reserve a fresh
+        # full check after the reset, as well as every remaining write check.
+        first = min(uploads, remaining // reads_per_check)
+        if allow_split and first >= 2 and (uploads - first + 2) * reads_per_check <= limit:
+            delay = reset - time.time() + 2
+            require(0 < delay <= 3602, "Invalid public API reset time")
+            return first, reset
         raise ValueError("Too many incident assets for a single public API window; use owner review")
     if remaining < needed:
         retry = datetime.fromtimestamp(reset, timezone.utc).isoformat()
@@ -821,10 +828,34 @@ def release_assets(tag, out, expected, origins, *, existing, distribution="ubunt
         uploaded = {asset["name"] for asset in existing["assets"]} if existing else set()
         remaining = len(expected.keys() - uploaded) + int(existing is None)
         reads = recheck()
-        check_incident_budget(remaining, reads)
+        split = check_incident_budget(remaining, reads, allow_split=True)
 
         def verify_write():
-            nonlocal reads, remaining
+            nonlocal reads, remaining, split
+            if split is not None:
+                first, reset = split
+                if first == 0:
+                    # The draft is still private. A single bounded wait cannot
+                    # relax incident freshness or the per-write checks.
+                    delay = max(0, reset - time.time() + 2)
+                    require(delay <= 3602, "Invalid public API reset time")
+                    print("Private draft staged; rechecking after the public API reset", flush=True)
+                    time.sleep(delay)
+                    reads = recheck()
+                    check_incident_budget(remaining, reads)
+                    draft = releases(tag)
+                    require(draft is not None and draft["draft"] is True and draft["id"] == release_id
+                            and len(draft["assets"]) == len(assets), "Draft changed during API reset")
+                    for asset in draft["assets"]:
+                        name = asset["name"]
+                        require(name in assets and asset["id"] == assets[name]["id"],
+                                "Draft asset changed during API reset")
+                        check_asset(name, asset)
+                    require(len({asset["name"] for asset in draft["assets"]}) == len(assets),
+                            "Duplicate draft assets after API reset")
+                    split = None
+                else:
+                    split = first - 1, reset
             current = recheck()
             if current > reads:
                 reads = current
