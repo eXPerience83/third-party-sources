@@ -186,7 +186,8 @@ jobs:
           inputs.snapshot == '' && inputs.dry_run == false &&
           needs.test.outputs.pairs != ''))
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # A large incident may require one public API reset between private uploads.
+    timeout-minutes: 105
     concurrency:
       group: ubuntu-source-archive
       cancel-in-progress: false
