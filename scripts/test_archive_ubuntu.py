@@ -561,7 +561,7 @@ class ArchiveTests(unittest.TestCase):
             empty = dict(total_count=0, workflow_runs=[])
             first = dict(total_count=101, workflow_runs=recent)
             final = dict(total_count=101, workflow_runs=[older])
-            pages = [first, final] if workflow_id == 318911668 else [empty, first, final]
+            pages = [empty] * list(a.PUBLISHERS).index(workflow) + [first, final]
             with self.subTest(workflow=workflow), patch.object(a, "api", side_effect=pages) as api:
                 with self.assertRaisesRegex(ValueError, "pending or active"):
                     a.check_publishers_idle("")
@@ -572,6 +572,37 @@ class ArchiveTests(unittest.TestCase):
                 with patch.object(a, "api", side_effect=[*pages[:-1], bad]):
                     with self.assertRaisesRegex(ValueError, "Incomplete|Inconsistent"):
                         a.check_publishers_idle("")
+
+    def test_beta_dry_run_and_incomplete_evidence_never_reach_source_discovery(self):
+        source = "a" * 40
+        remote = {"id": 1309214441, "full_name": a.CONSUMER}
+        actor = {"id": 16572400}
+        run = dict(id=19, run_attempt=1, head_sha=source, head_branch="main",
+                   path=".github/workflows/" + a.BETA_WORKFLOW, workflow_id=a.PUBLISHERS[a.BETA_WORKFLOW],
+                   repository=remote, head_repository=remote, event="workflow_dispatch",
+                   actor=actor, triggering_actor=actor, status="completed", conclusion="failure",
+                   created_at=a.datetime.now(a.timezone.utc).isoformat())
+        main = {"commit": {"sha": source}}
+        pair = {("libtirpc", "1.3.7-0.1ubuntu0.1")}
+        guard = dict(name=a.BETA_GUARD, conclusion="success", number=8)
+        build = dict(name=a.BETA_BUILD, conclusion="failure", number=11)
+        job = dict(name=a.BETA_JOB, conclusion="failure", steps=[guard, build])
+        with patch.object(a, "check_publishers_idle", return_value=({a.BETA_WORKFLOW: run}, 3)):
+            for bad in (dict(total_count=2, jobs=[job]),
+                        dict(total_count=1, jobs=[dict(job, name="unknown")]),
+                        dict(total_count=1, jobs=[dict(job, steps=[build])]),
+                        dict(total_count=1, jobs=[dict(job, steps=[guard, guard, build])]),
+                        dict(total_count=1, jobs=[dict(job, steps=[dict(guard, conclusion="skipped"), build])]),
+                        dict(total_count=1, jobs=[dict(job, steps=[dict(guard, number=12), build])])):
+                with self.subTest(bad=bad), patch.object(a, "api", side_effect=[main, main, bad]), \
+                     patch.object(a, "publication_missing") as logs:
+                    with self.assertRaises(ValueError):
+                        a.discover("synthetic", publication_run="19")
+                    logs.assert_not_called()
+            with patch.object(a, "api", side_effect=[main, main, dict(total_count=1, jobs=[job]), main, main]), \
+                 patch.object(a, "publication_missing", return_value=pair) as logs:
+                self.assertEqual(a.discover("synthetic", publication_run="19"), pair)
+                logs.assert_called_once_with(run, a.BETA_JOB, [a.BETA_BUILD], "synthetic")
 
     def test_discovery_only_reads_the_selected_current_owner_incident(self):
         source = "a" * 40
@@ -585,7 +616,7 @@ class ArchiveTests(unittest.TestCase):
         stable = dict(edge, id=12, workflow_id=436266769, path=".github/workflows/release-stable-amd64.yml")
         main = {"commit": {"sha": source}}
         pair = {("glibc", "2.43-2ubuntu2.8")}
-        histories = [dict(total_count=1, workflow_runs=[run]) for run in (edge, stable)]
+        histories = [dict(total_count=1, workflow_runs=[run]) for run in (edge, stable)] + [dict(total_count=0, workflow_runs=[])]
         for selected in (edge, stable):
             with self.subTest(selected=selected["id"]), patch.object(a, "api", side_effect=[
                     main, main, *histories, main, main]) as api, \
@@ -598,21 +629,21 @@ class ArchiveTests(unittest.TestCase):
                        dict(triggering_actor={"id": 9}), dict(event="push"), dict(conclusion="success"),
                        dict(created_at="2000-01-01T00:00:00Z")):
             with self.subTest(change=change), patch.object(a, "api", side_effect=[
-                    main, main, dict(total_count=1, workflow_runs=[{**edge, **change}]), histories[1]]), \
+                    main, main, dict(total_count=1, workflow_runs=[{**edge, **change}]), *histories[1:]]), \
                     patch.object(a, "publication_missing") as missing:
                 with self.assertRaises(ValueError):
                     a.discover("synthetic", publication_run="11")
                 missing.assert_not_called()
         for newer in (dict(edge, id=13), dict(edge, id=14, status="queued", head_sha="b" * 40)):
             with self.subTest(newer=newer), patch.object(a, "api", side_effect=[
-                    main, dict(total_count=2, workflow_runs=[edge, newer]), histories[1]]):
+                    main, dict(total_count=2, workflow_runs=[edge, newer]), *histories[1:]]):
                 with self.assertRaisesRegex(ValueError, "no longer current|pending or active"):
                     a.recheck_incident("synthetic", "11", source)
         with patch.object(a, "api", side_effect=[main, *histories, {"commit": {"sha": "b" * 40}}]):
             with self.assertRaisesRegex(ValueError, "Main changed"):
                 a.recheck_incident("synthetic", "11", source)
         with patch.object(a, "api", side_effect=[main, *histories, main]):
-            self.assertEqual(a.recheck_incident("synthetic", "11", source), (edge, 4))
+            self.assertEqual(a.recheck_incident("synthetic", "11", source), (edge, 5))
 
         def replies():
             yield main

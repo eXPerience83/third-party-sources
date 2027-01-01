@@ -99,7 +99,7 @@ The initial Ubuntu set is published and its public download is verified. See [ca
 
 ## Automated incremental Ubuntu archive
 
-For an exact Edge or Stable incident, supply `publication_run` with the original owner dispatch ID and leave package and version empty. The reader checks the latest first-attempt failure of that publisher on current main, within 24 hours, and uses only the failed source gate. A missing, stale or ambiguous record stops recovery. The existing blank-input manual fallback and a read-only App check remain available. No recovery dispatch starts a publisher.
+For an exact Edge, Beta or Stable incident, supply `publication_run` with the original owner dispatch ID and leave package and version empty. The reader checks the latest first-attempt failure of that publisher on current main, within 24 hours, and uses only the failed source gate. A missing, stale or ambiguous record stops recovery. Beta additionally requires the original job to show a successful pre-build publication guard followed by a failed build. Dry runs skip that guard and cannot dispatch the archive writer. The existing blank-input manual fallback and a read-only App check remain available. No recovery dispatch starts a publisher.
 
 The read-only job passes the verified missing pairs and revision to the writer. The writer compares those outputs with the prepared manifest, checks current public run metadata and refuses active publishers on either channel, including older reruns. It never uses its write token for Remote job logs. If discovery cannot read the original log, stop and use the explicit owner procedure for verified identities. A successful App connectivity check alone does not establish log access.
 
@@ -111,7 +111,7 @@ If the catalog push failed, the owner can dispatch on main with only `reconcile_
 
 ### Event-driven recovery contract (Remote Dev integrated)
 
-The read-only `.github/actions/recover-edge` action preserves `run_id` for legacy Edge inspection with verified sources. With an exact owner incident, `ready_run_id` signals a manual handoff for Edge or Stable. `archive_run_id` identifies an incident still needing sources. Each decision includes the exact `source` and `attempt` and emits only one ID. No candidate, unrelated failures, stale runs and exhausted attempts produce no ID. Unavailable or invalid metadata fails closed. Consumers must independently revalidate the exact run, current main and attempt before any new dispatch.
+The read-only `.github/actions/recover-edge` action preserves `run_id` for legacy Edge inspection with verified sources. With an exact owner incident, `ready_run_id` signals a manual handoff for Edge, Beta or Stable. `archive_run_id` identifies an incident still needing sources. Each decision includes the exact `source` and `attempt` and emits only one ID. No candidate, unrelated failures, stale runs and exhausted attempts produce no ID. Unavailable or invalid metadata fails closed. Consumers must independently revalidate the exact run, current main and attempt before any new dispatch.
 
 Coordinate the cutover with Remote Dev #453. The original blank-input App caller can only inspect. Use owner recovery until Remote Dev pins the reviewed action and passes the exact incident ID. Verify the archive result and the requested identities in the public catalog before resuming the owner dispatch. A previously public Ubuntu release requires the owner's exact `reconcile_public` reference on a separate dispatch. A successful promotion can still complete its own catalog update in the same run.
 

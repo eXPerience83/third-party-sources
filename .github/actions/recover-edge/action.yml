@@ -1,5 +1,5 @@
 name: Check Edge source recovery
-description: Read-only decision for a trusted failure. An exact owner publication ID supports Edge and Stable.
+description: Read-only decision for a trusted failure. An exact owner publication ID supports Edge, Beta and Stable.
 inputs:
   publication_run:
     description: Exact failed owner dispatch. An empty value retains legacy Edge inspection.

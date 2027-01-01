@@ -36,12 +36,18 @@ POCKETS = ("resolute-updates", "resolute-security", "resolute")
 COMPONENTS = ("main", "universe")
 DEBIAN_POCKETS = ("trixie", "trixie-updates", "trixie-security")
 DEBIAN_KEYRING = "/usr/share/keyrings/debian-archive-keyring.gpg"
-PUBLISHERS = {"publish-edge-amd64.yml": 318911668, "release-stable-amd64.yml": 436266769}
+BETA_WORKFLOW = "publish-beta-amd64.yml"
+BETA_JOB = "publish-beta / publish-edge"
+BETA_GUARD = "Guard Beta version before building"
+BETA_BUILD = "Build untagged edge Remote Dev candidate"
+PUBLISHERS = {"publish-edge-amd64.yml": 318911668, "release-stable-amd64.yml": 436266769,
+              BETA_WORKFLOW: 475977010}
 WORKFLOWS = {
     "publish-edge-amd64.yml": ("publish-edge", "Build untagged edge base candidate",
                                "Build untagged edge Remote Dev candidate"),
     "release-stable-amd64.yml": ("publish", "Build untagged stable base candidate",
                                 "Build untagged stable Remote Dev candidate"),
+    BETA_WORKFLOW: (BETA_JOB, BETA_BUILD),
 }
 
 
@@ -464,6 +470,25 @@ def check_publishers_idle(token):
     return latest, pages
 
 
+def require_beta_publication(run, token):
+    """Prove the publication-only guard passed before the failed build."""
+    data = api(f"actions/runs/{run['id']}/attempts/1/jobs?per_page=100", token)
+    jobs = data["jobs"]
+    require(type(data["total_count"]) is int and data["total_count"] == 1
+            and isinstance(jobs, list) and len(jobs) == 1,
+            "Incomplete or unexpected Beta job list")
+    job = jobs[0]
+    require(job["name"] == BETA_JOB and job["conclusion"] == "failure",
+            "Wrong Beta publication job")
+    guards = [step for step in job["steps"] if step["name"] == BETA_GUARD]
+    builds = [step for step in job["steps"] if step["name"] == BETA_BUILD]
+    require(len(guards) == len(builds) == 1
+            and guards[0]["conclusion"] == "success" and builds[0]["conclusion"] == "failure"
+            and type(guards[0]["number"]) is int and type(builds[0]["number"]) is int
+            and 0 < guards[0]["number"] < builds[0]["number"],
+            "Beta publication-only guard did not succeed before the failed build")
+
+
 def recheck_incident(token, publication_run, current):
     """Return the checked publisher and exact cost of this full read-only pass."""
     require(re.fullmatch(r"[1-9][0-9]*", publication_run), "Invalid publication run ID")
@@ -473,6 +498,9 @@ def recheck_incident(token, publication_run, current):
     matches = [run for run in latest.values() if str(run["id"]) == publication_run]
     require(len(matches) == 1, "Publication incident is no longer current")
     verify_incident(matches[0], publication_run, current)
+    if matches[0]["workflow_id"] == PUBLISHERS[BETA_WORKFLOW]:
+        require_beta_publication(matches[0], token)
+        pages += 1
     require(api("branches/main", token)["commit"]["sha"] == current, "Main changed during discovery")
     verify_incident(matches[0], publication_run, current)
     return matches[0], pages + 2
@@ -493,6 +521,8 @@ def discover(token="", *, publication_run=""):
         return result
     result = set()
     for workflow, (job_name, *steps) in WORKFLOWS.items():
+        if workflow == BETA_WORKFLOW:
+            continue  # Beta recovery requires an exact owner incident.
         path = f".github/workflows/{workflow}"
         runs = api(f"actions/workflows/{workflow}/runs?branch=main&status=completed&per_page=5", token)["workflow_runs"]
         eligible = [r for r in runs if r["head_sha"] == current and r["head_branch"] == "main"
