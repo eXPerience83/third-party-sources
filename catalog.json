@@ -318,6 +318,16 @@
       "state": "published",
       "public_download_verified_on": "2026-12-30",
       "verification_scope": "GitHub Actions anonymous SHA-256 verification of manifest and all distinct native source assets; signed Ubuntu indexes and .dsc component hashes"
+    },
+    {
+      "distribution": "ubuntu",
+      "scope": "installed-source-files",
+      "manifest": "manifests/ubuntu-files-006b0b64cd25.tsv",
+      "manifest_sha256": "d2f5136b6bf355936a30ae122ec8f51a9fffd04d44344ad447954fd533e57950",
+      "release_tag": "ubuntu-files-006b0b64cd25",
+      "state": "published",
+      "public_download_verified_on": "2027-01-01",
+      "verification_scope": "GitHub Actions anonymous SHA-256 verification of manifest and all distinct native source assets; signed Ubuntu indexes and .dsc component hashes"
     }
   ]
 }
